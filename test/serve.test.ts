@@ -1,0 +1,77 @@
+import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { createInterface } from 'node:readline'
+import { test, type TestContext } from 'node:test'
+import { stringify } from 'yaml'
+import { gradingRules } from '../src/serve.ts'
+
+const cli = path.resolve('src/cli.ts')
+function start(t: TestContext, command = [process.execPath, path.resolve('test/fake-agent.ts')]) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mg-serve-'))
+  const vault = path.join(root, 'kb'), home = path.join(root, 'home'), log = path.join(root, 'log')
+  fs.mkdirSync(path.join(vault, '.mindgrain'), { recursive: true })
+  fs.mkdirSync(home)
+  fs.writeFileSync(log, '')
+  fs.writeFileSync(path.join(vault, '.mindgrain/config.yml'), 'card: {match: {doc: card}, question: filename}\n')
+  for (const q of ['甲是什么', '乙是什么', '丙是什么']) fs.writeFileSync(path.join(vault, `${q}.md`), `---\ndoc: card\n---\n${q}的答案\n`)
+  fs.writeFileSync(path.join(home, 'app.yml'), stringify({ vault, agent: { command, model: 'fast' } }))
+  const child = spawn(process.execPath, [cli, 'serve'], { env: { ...process.env, MINDGRAIN_HOME: home, FAKE_LOG: log, MINDGRAIN_TODAY: '2027-01-01' }, stdio: ['pipe', 'pipe', 'inherit'] })
+  t.after(() => { child.kill(); fs.rmSync(root, { recursive: true, force: true }) })
+  const events: any[] = [], waiting = new Map<number, (m: any) => void>()
+  let n = 0, onEvent = (_: any) => {}
+  createInterface({ input: child.stdout }).on('line', (l) => {
+    const m = JSON.parse(l)
+    if (m.event) { events.push(m); onEvent(m) } else waiting.get(m.id)?.(m)
+  })
+  const call = (method: string, params = {}) => new Promise<any>((r) => { waiting.set(++n, r); child.stdin.write(`${JSON.stringify({ id: n, method, params })}\n`) })
+  return { call, events, vault, child, log: () => fs.readFileSync(log, 'utf8'), on: (f: typeof onEvent) => { onEvent = f }, send: (m: object) => child.stdin.write(`${JSON.stringify(m)}\n`) }
+}
+
+test('评判标准与复习 skill 是同一份', () => {
+  assert.match(gradingRules(), /^- `right`[\s\S]*- `partial`[\s\S]*- `wrong`.*$/)
+})
+
+test('常驻服务：出题、评判先到、反馈流式返回、改判，文档不变', async (t) => {
+  const s = start(t)
+  const q = (await s.call('next')).result
+  assert.equal(q.position, '1/3')
+  const file = path.join(s.vault, q.path), before = fs.statSync(file).mtimeMs
+  const r = (await s.call('answer', { id: q.id, text: '大概是' })).result
+  assert.equal(r.recorded, 'partial')
+  assert.deepEqual(s.events.map((e) => e.event), ['graded', 'delta', 'delta'])
+  assert.equal(s.events.filter((e) => e.event === 'delta').map((e) => e.text).join(''), '漏了第二点')
+  assert.equal((await s.call('regrade', { id: q.id, grade: 'right' })).result.recorded, 'right')
+  assert.match((await s.call('regrade', { id: 'c-other', grade: 'right' })).error, /只能改判/)
+  assert.equal((await s.call('today')).result.reviewed[0].grade, 'right')
+  assert.equal(fs.statSync(file).mtimeMs, before)
+  assert.match(s.log(), /^new\nmodel fast\n/)
+  assert.match(s.log(), /perm .*"n"/, '权限请求一律拒绝')
+})
+
+test('常驻服务：答不上来先记下再讲解；追问可以打断；新问题先暂存', async (t) => {
+  const s = start(t)
+  const q = (await s.call('next')).result
+  assert.equal((await s.call('explain', { id: q.id })).result.recorded, 'wrong')
+  assert.deepEqual(s.events.map((e) => e.event), ['graded', 'delta'])
+  s.on((e) => { if (e.text === '先说一半') s.send({ method: 'stop' }) })
+  assert.deepEqual((await s.call('ask', { text: '为什么' })).result, {})
+  assert.match(s.log(), /cancel/)
+  assert.equal((await s.call('capture', { id: q.id, text: '丁是什么' })).result.captured, true)
+  assert.deepEqual((await s.call('save_questions')).result.saved, ['丁是什么'])
+})
+
+test('常驻服务：agent 评不出、退出或启动不了时不记录，可以自己评，之后能恢复', async (t) => {
+  const s = start(t)
+  const q = (await s.call('next')).result
+  assert.match((await s.call('answer', { id: q.id, text: '乱答' })).error, /没读懂/)
+  assert.match((await s.call('answer', { id: q.id, text: '崩溃' })).error, /退出/)
+  assert.equal((await s.call('today')).result.count, 0)
+  assert.equal((await s.call('answer', { id: q.id, text: '好了' })).result.recorded, 'partial')
+  const none = start(t, ['/不存在的程序'])
+  const p = (await none.call('next')).result
+  assert.match((await none.call('answer', { id: p.id, text: 'x' })).error, /启动不了/)
+  assert.equal((await none.call('grade', { id: p.id, grade: 'right' })).result.recorded, 'right')
+})

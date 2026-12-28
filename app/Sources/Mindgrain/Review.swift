@@ -1,0 +1,192 @@
+import AppKit
+import SwiftUI
+
+enum Grade: String, CaseIterable {
+    case right, partial, wrong
+    var label: String { ["right": "对", "partial": "部分对", "wrong": "不对"][rawValue]! }
+    var color: Color { self == .right ? .green : self == .partial ? .orange : .red }
+}
+
+struct Question {
+    let id, text, path, kind: String
+    let position, note: String?
+    init?(_ j: JSON) {
+        guard let id = j["id"] as? String, let text = j["question"] as? String, let path = j["path"] as? String else { return nil }
+        (self.id, self.text, self.path) = (id, text, path)
+        kind = j["kind"] as? String ?? ""
+        position = j["position"] as? String
+        note = j["note"] as? String
+    }
+    var folder: String { (path as NSString).deletingLastPathComponent }
+}
+
+@MainActor
+final class Review: ObservableObject {
+    enum Stage { case loading, asking, grading, answered, finished, setup, failed }
+
+    @Published var stage = Stage.loading
+    @Published var question: Question?
+    @Published var answer = ""
+    @Published var followUp = ""
+    @Published var grade: Grade?
+    @Published var due = ""
+    @Published var feedback = ""
+    @Published var talking = false
+    @Published var error: String?
+    @Published var notice: String?
+    @Published var summary: JSON = [:]
+    @Published var today: [JSON] = []
+
+    let core = Core()
+    private var vault = ""
+    private var more = false
+    private var loadedOn = ""
+
+    init() {
+        core.onEvent = { [weak self] in self?.receive($0) }
+    }
+
+    private var day: String { Date.now.formatted(.iso8601.year().month().day()) }
+
+    /// 打开小窗时调用：正在答的题保留，隔天或已做完就重新取。
+    func appear() {
+        if stage == .grading || talking { return }
+        if question == nil || loadedOn != day || stage == .finished || stage == .failed {
+            if loadedOn != day { more = false }
+            Task { await load() }
+        }
+    }
+
+    func load() async {
+        stage = .loading
+        (answer, followUp, feedback, due) = ("", "", "", "")
+        (grade, error, notice) = (nil, nil, nil)
+        do {
+            vault = try await core.call("state")["vault"] as? String ?? ""
+        } catch {
+            self.error = error.localizedDescription
+            stage = .setup
+            return
+        }
+        do {
+            let r = try await core.call("next", ["more": more])
+            loadedOn = day
+            question = Question(r)
+            if question != nil { stage = .asking; return }
+            summary = r
+            today = try await core.call("today")["reviewed"] as? [JSON] ?? []
+            stage = .finished
+        } catch {
+            self.error = error.localizedDescription
+            stage = .failed
+        }
+    }
+
+    private func receive(_ e: JSON) {
+        switch e["event"] as? String {
+        case "graded": show(e)
+        case "delta": feedback += e["text"] as? String ?? ""
+        default: break
+        }
+    }
+
+    private func show(_ r: JSON) {
+        grade = (r["recorded"] as? String).flatMap(Grade.init)
+        let days = (r["interval_days"] as? JSON)?["after"] as? Int
+        due = days.map { $0 == 1 ? "明天再考" : "\($0) 天后再考" } ?? ""
+        if r["newly_mastered"] != nil { due += "，已掌握" }
+        stage = .answered
+    }
+
+    /// 运行一次会流式返回文字的请求。
+    private func talk(_ method: String, _ params: JSON) {
+        (error, notice) = (nil, nil)
+        talking = true
+        Task {
+            do { _ = try await core.call(method, params) } catch {
+                self.error = error.localizedDescription
+                if grade == nil { stage = .asking }
+            }
+            talking = false
+        }
+    }
+
+    func submit() {
+        guard let q = question, stage == .asking, !answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        stage = .grading
+        talk("answer", ["id": q.id, "text": answer])
+    }
+
+    func giveUp() {
+        guard let q = question, stage == .asking else { return }
+        stage = .grading
+        talk("explain", ["id": q.id])
+    }
+
+    func ask() {
+        let text = followUp.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, !talking else { return }
+        followUp = ""
+        feedback += (feedback.isEmpty ? "" : "\n\n") + "**问：\(text)**\n\n"
+        talk("ask", ["text": text])
+    }
+
+    func next() {
+        guard stage == .answered else { return }
+        if talking { core.stop() }
+        Task { await load() }
+    }
+
+    func keepGoing() { more = true; Task { await load() } }
+
+    /// 已经评过就是改判，否则是自己评。
+    func set(_ g: Grade) {
+        guard let q = question else { return }
+        error = nil
+        Task {
+            do { show(try await core.call(grade == nil ? "grade" : "regrade", ["id": q.id, "grade": g.rawValue])) }
+            catch { self.error = error.localizedDescription }
+        }
+    }
+
+    func saveForLater() {
+        let text = followUp.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let q = question, !text.isEmpty else { return }
+        Task {
+            do {
+                _ = try await core.call("capture", ["id": q.id, "text": text])
+                followUp = ""
+                notice = "已记下，复习完再写进知识库"
+            } catch { self.error = error.localizedDescription }
+        }
+    }
+
+    func saveQuestions() {
+        Task {
+            do {
+                let r = try await core.call("save_questions")
+                summary["new_questions"] = 0
+                notice = "已写进 \(r["file"] as? String ?? "知识库")"
+            } catch { self.error = error.localizedDescription }
+        }
+    }
+
+    func openNote(_ path: String? = nil) {
+        guard let path = path ?? question?.path else { return }
+        var c = URLComponents(string: "obsidian://open")!
+        c.queryItems = [URLQueryItem(name: "path", value: "\(vault)/\(path)")]
+        if let url = c.url { NSWorkspace.shared.open(url) }
+    }
+
+    func chooseVault() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.message = "选择已经初始化过的知识库"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        Task {
+            do { _ = try await core.call("set_vault", ["path": url.path]); await load() }
+            catch { self.error = error.localizedDescription }
+        }
+    }
+}
