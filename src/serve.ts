@@ -3,11 +3,11 @@ import path from 'node:path'
 import { createInterface } from 'node:readline'
 import { Agent, type Block } from './agent.ts'
 import { home, loadApp, ROLES, saveApp, validateApp, type AppConfig, type Role } from './app.ts'
-import { CONTENT, open, REVIEW, writeAndEnroll, type Options } from './commands.ts'
+import { CONTENT, open, preview, REVIEW, writePlan, type Options } from './commands.ts'
 import { CONFIG_PATH } from './config.ts'
 import { insideVault } from './files.ts'
 import * as inbox from './inbox.ts'
-import { applyEdits, diff, finishCard, folders, safeName, type Change } from './notes.ts'
+import { applyEdits, checkAttach, finishCard, folders, maps, planDelete, planRename, safeName, type Change, type MapInfo, type Plan } from './notes.ts'
 import type { Grade } from './review.ts'
 import type { Item } from './scan.ts'
 import { search } from './search.ts'
@@ -62,7 +62,7 @@ ${captured(c)}
 ${c.talk.length ? `\n<之前的对话>\n${talk(c)}\n</之前的对话>\n` : ''}
 用户：${question}`
 
-export const draftPrompt = (c: inbox.Captured, o: { guide?: string; folders: string[]; last?: string; wish?: string }) => `把下面这次学习整理成知识库里的一张卡片。${RULE}
+export const draftPrompt = (c: inbox.Captured, o: { guide?: string; folders: string[]; maps?: MapInfo[]; last?: string; wish?: string }) => `把下面这次学习整理成知识库里的一张卡片。${RULE}
 
 - 一张卡片只回答一个问题，标题就是这个问题的正向问句。
 - 以用户自己讲清楚的内容为主，改正错误，补上关键遗漏；用户没弄懂的不要写成结论。
@@ -74,6 +74,11 @@ ${o.guide ? `- 格式和写法遵守下面的写作规则；其中要求调研�
 ${o.guide}
 </写作规则>
 ` : '- 开头是“# 简略回答”（三句以内），接着“# 详细回答”，最后“## 参考”。\n'}
+${o.maps?.length ? `目录文档（卡片要挂到其中一个下面，选主题最贴切的；都不合适就写“无”）：
+<目录>
+${o.maps.map((m) => `${m.path}：${m.purpose}`).join('\n')}
+</目录>
+` : ''}
 <可选的文件夹>
 ${o.folders.join('\n')}
 </可选的文件夹>
@@ -86,7 +91,7 @@ ${talk(c) || '（没有）'}
 ${o.last ? `\n<上一稿>\n${o.last}\n</上一稿>\n\n用户对上一稿的要求：${o.wish}\n` : ''}
 严格按下面的形式输出，前后不要有别的话，也不要用代码块包起来：
 标题：……
-文件夹：……
+${o.maps?.length ? '目录：……（照抄上面的路径）\n' : ''}文件夹：……
 =====全文=====
 （含元数据的完整 Markdown）`
 
@@ -109,20 +114,55 @@ ${context ? `\n${context}\n` : ''}
 ……
 >>>>>>> 改为`
 
-export function parseDraft(answer: string): { title: string; folder: string; text: string } {
+export const attachPrompt = (map: string, doc: string, title: string, text: string) => `把一张新卡片挂到目录文档里。${RULE}
+
+- 只加行，不改、不删、不移动任何已有内容。
+- 按这份目录现有的分组和顺序，挂到最贴切的分支下，缩进和写法与旁边的卡片一致。链接写成 [[${title}]]。
+- 没有贴切的分支，就在大纲末尾按现有写法加一个分支，再挂上去。
+- 如果“待解问题”里正好有这张卡片回答了的问题，不要动它，用户会自己处理。
+
+<目录文档 ${map}>
+${doc}
+</目录文档>
+
+<新卡片 ${title}>
+${text.slice(0, 3000)}
+</新卡片>
+
+只输出修改，形式如下。“原文”逐字复制要插入位置的相邻一行（要长到全文只出现一次，必要时连上前后几行），“改为”是这几行加上新行。
+<<<<<<< 原文
+……
+=======
+……
+>>>>>>> 改为`
+
+export const titlePrompt = (item: { title: string; doc: string }, wish: string) => `给一张复习卡片改个更好的题目。${RULE}
+
+题目就是复习时看到的问题，要让人只看题目就知道在问什么、该答哪几点：写清对象和场景，范围和笔记开头的简要回答一致，用正向问句，尽量不超过 35 个字，不用 / : # | [ ] 这些符号。
+${wish ? `\n用户的要求：${wish}\n` : ''}
+现在的题目：${item.title}
+<笔记>
+${item.doc.slice(0, 12_000)}
+</笔记>
+
+给出 3 个，每行一个，不要编号，也不要别的话。`
+
+export function parseDraft(answer: string): { title: string; folder: string; map: string; text: string } {
   const [head = '', ...rest] = answer.split(/^=====全文=====[ \t]*\r?\n/m)
   const title = /^\W*标题[：:]\s*(.+)$/m.exec(head)?.[1], folder = /^\W*文件夹[：:]\s*(.+)$/m.exec(head)?.[1]
   const text = rest.join('').trim().replace(/^```(?:markdown|md)?\n([\s\S]*)\n```$/, '$1')
   if (!title || !text) throw new Error('agent 没有按格式给出草稿，请再试一次')
-  return { title: safeName(title), folder: (folder ?? '').trim().replace(/^\/+|\/+$/g, ''), text: `${text}\n` }
+  return { title: safeName(title), map: (/^\W*目录[：:]\s*(.+)$/m.exec(head)?.[1] ?? '').trim(), folder: (folder ?? '').trim().replace(/^\/+|\/+$/g, ''), text: `${text}\n` }
 }
 
 type Emit = (event: Record<string, unknown>) => void
 type Params = {
   id?: string; text?: string; grade?: Grade; more?: boolean; path?: string; retell?: boolean
-  image?: string; source?: inbox.Captured['source']; draft?: Draft; change?: Change; settings?: Partial<AppConfig>; agent?: string
+  image?: string; source?: inbox.Captured['source']; draft?: Draft; plan?: Plan; attach?: Attach; title?: string; settings?: Partial<AppConfig>; agent?: string
 }
 type Draft = { title: string; folder: string; text: string }
+/** 挂到目录的改动，以及生成它时用的标题 */
+type Attach = { change: Change; title: string }
 
 export class Service {
   #app: AppConfig = loadApp()
@@ -174,10 +214,9 @@ export class Service {
   }
 
   #text() { return fs.readFileSync(path.join(this.#vault(), CONFIG_PATH), 'utf8') }
-  #preview(change: Change) { return { change, diff: diff(change.before ?? '', change.after) } }
 
   /** 复习之外的请求按用途分开排队，互不等待。 */
-  static role = (method: string): Role => (method.startsWith('capture_ask') ? 'ask' : /^(draft|edit)$/.test(method) ? 'write' : 'review')
+  static role = (method: string): Role => (method.startsWith('capture_ask') ? 'ask' : /^(draft|edit|attach|suggest_titles)$/.test(method) ? 'write' : 'review')
 
   readonly methods: Record<string, (p: Params, emit: Emit) => unknown> = {
     state: () => {
@@ -291,20 +330,26 @@ export class Service {
       return inbox.save({ ...c, talk: [...c.talk, { from: 'user', text }, { from: 'agent', text: answer.trim() }] })
     },
 
-    folders: () => ({ folders: folders(this.#vault(), this.#open().config) }),
+    folders: () => {
+      const vault = this.#vault(), { config } = this.#open()
+      return { folders: folders(vault, config), maps: maps(vault, config).map((m) => m.path) }
+    },
+    search: ({ text = '' }) => ({ hits: text.trim() ? search(this.#vault(), text.split(/\s+/), 20) : [] }),
     /** 把一条收集起草成卡片。带 draft 和 text 时，是按要求改上一稿。 */
     draft: async ({ id = '', draft, text }) => {
-      const c = inbox.get(id), vault = this.#vault(), { config, today } = this.#open(), list = folders(vault, config)
+      const c = inbox.get(id), vault = this.#vault(), { config, today, g } = this.#open(), list = folders(vault, config)
+      const known = maps(vault, config)
       const guide = config.guide && fs.readFileSync(insideVault(vault, config.guide).abs, 'utf8')
-      const blocks: Block[] = [{ type: 'text', text: draftPrompt(c, { guide, folders: list, last: draft?.text, wish: text }) }]
+      const blocks: Block[] = [{ type: 'text', text: draftPrompt(c, { guide, folders: list, maps: known, last: draft?.text, wish: text }) }]
       if (c.image) blocks.push({ type: 'image', mimeType: 'image/png', data: fs.readFileSync(c.image).toString('base64') })
       const agent = this.#agent('write')
       await agent.renew()
       const d = parseDraft(await agent.prompt(blocks))
+      const map = known.find((m) => m.path === d.map.replace(/[：:].*$/, '').trim())?.path
       return {
-        title: d.title, folder: list.includes(d.folder) ? d.folder : draft?.folder ?? list.find((f) => f.endsWith('_inbox')) ?? list[0] ?? '.',
+        title: d.title, map: map ?? '', folder: map ? path.posix.dirname(map) : list.includes(d.folder) ? d.folder : draft?.folder ?? list.find((f) => f.endsWith('_inbox')) ?? list[0] ?? '.',
         text: finishCard(config, d.text, today),
-        similar: search(vault, d.title.split(/[\s，。？、（）()的和与是]+/).filter((w) => w.length > 1), 4).map((h) => h.path),
+        similar: search(vault, d.title.split(/[\s，。？、（）()的和与是]+/).filter((w) => w.length > 1), 12).map((h) => h.path).filter((p) => g.docs.has(p)).slice(0, 4),
       }
     },
     /** 按要求修改已有文档，只返回改动，不写入。 */
@@ -313,16 +358,48 @@ export class Service {
       const { abs, rel } = insideVault(this.#vault(), file)
       const before = fs.readFileSync(abs, 'utf8'), agent = this.#agent('write')
       await agent.renew()
-      return this.#preview({ path: rel, before, after: applyEdits(before, await agent.prompt(editPrompt(rel, before, text))) })
+      return preview({ changes: [{ path: rel, before, after: applyEdits(before, await agent.prompt(editPrompt(rel, before, text))) }] })
     },
+    /** 预览把卡片挂到哪个目录的哪个分支，只能加行。 */
+    attach: async ({ path: file = '', draft }) => {
+      if (!draft) throw new Error('没有卡片')
+      const { abs, rel } = insideVault(this.#vault(), file), title = safeName(draft.title)
+      const before = fs.readFileSync(abs, 'utf8'), agent = this.#agent('write')
+      await agent.renew()
+      const after = applyEdits(before, await agent.prompt(attachPrompt(rel, before, title, draft.text)))
+      checkAttach(before, after, title)
+      const change = { path: rel, before, after }
+      return { attach: { change, title }, files: preview({ changes: [change] }).files }
+    },
+    suggest_titles: async ({ path: file = '', text = '' }) => {
+      const { abs, rel } = insideVault(this.#vault(), file), agent = this.#agent('write')
+      await agent.renew()
+      const answer = await agent.prompt(titlePrompt({ title: path.basename(rel, '.md'), doc: fs.readFileSync(abs, 'utf8') }, text))
+      const titles = [...new Set(answer.split('\n').map((l) => safeName(l.replace(/^\s*(?:[-*]|\d+[.、)])\s*/, ''))).filter(Boolean))].slice(0, 3)
+      if (!titles.length) throw new Error('AI 没有给出题目，请再试一次')
+      return { titles }
+    },
+    plan_rename: ({ path: file = '', title = '' }) => preview(planRename(this.#vault(), file, title)),
+    plan_delete: ({ path: file = '' }) => preview(planDelete(this.#vault(), file)),
     /** 用户确认后才调用。id 是对应的收集，写好后从待整理里去掉。 */
-    write: ({ change, draft, id }) => {
-      const c = change ?? (draft ? { path: path.posix.join(draft.folder, `${safeName(draft.title)}.md`), before: null, after: draft.text } : undefined)
-      if (!c) throw new Error('没有要写入的内容')
-      const r = writeAndEnroll(this.#vault(), this.#text(), c)
+    write: ({ plan, draft, attach, id }) => {
+      const p: Plan | undefined = plan ?? (draft && { changes: [{ path: path.posix.join(draft.folder, `${safeName(draft.title)}.md`), before: null, after: draft.text }] })
+      if (!p) throw new Error('没有要写入的内容')
+      if (draft && attach) {
+        // 生成之后用户又改过标题的话，链接跟着改
+        const title = safeName(draft.title), after = attach.change.after!.replaceAll(`[[${attach.title}]]`, `[[${title}]]`)
+        checkAttach(attach.change.before!, after, title)
+        p.changes.push({ ...attach.change, after })
+      }
+      const r = writePlan(this.#vault(), this.#text(), p)
       if (id) inbox.archive(id)
       this.#written = { path: r.path, id }
       return r
+    },
+    /** 题目本身有问题时，这次的评判不算。 */
+    ungrade: ({ id }) => {
+      if (this.#lastUndo().last !== id) throw new Error('只能撤回刚答的这一题')
+      return this.#run(REVIEW, 'undo')
     },
     undo_write: () => {
       const r = this.#run(CONTENT, 'note', ['undo'])

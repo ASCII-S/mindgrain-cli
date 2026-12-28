@@ -9,6 +9,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private(set) lazy var capture = Capture(core)
     private(set) lazy var edit = Edit(core)
     private(set) lazy var settings = Settings(core)
+    private(set) lazy var notes = Notes(core)
     /// 底层的刘海条，和叠在上面、只在展开时出现的面板
     private(set) var bar: NotchPanel!
     private(set) var panel: NotchPanel!
@@ -38,6 +39,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         placeBar()
         bar.orderFrontRegardless()
+        edit.renamed = { [weak self] in self?.review.renamed($0, $1, $2) }
+        edit.deleted = { [weak self] in self?.review.deleted($0) }
+        edit.gradedPath = { [weak self] in self?.review.grade == nil ? nil : self?.review.question?.path }
         // 要让出屏幕时收回，例如跳到 Obsidian
         review.leave = { [weak self] in if self?.nav.pinned == false { self?.collapse() } }
         // 点别的软件就收回；只看有没有点击，不读取内容
@@ -71,7 +75,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldHandleReopen(_ a: NSApplication, hasVisibleWindows: Bool) -> Bool { show(nav.tab); return false }
 
     private func view(base: Bool) -> RootView {
-        RootView(base: base, nav: nav, edit: edit, review: review, capture: capture) { [weak self] in
+        RootView(base: base, nav: nav, edit: edit, review: review, capture: capture, notes: notes) { [weak self] in
             guard let self else { return }
             switch $0 {
             case .collapse: collapse()

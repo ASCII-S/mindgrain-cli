@@ -58,7 +58,7 @@ final class NotchHost: NSHostingView<RootView> {
     override func mouseExited(with e: NSEvent) { e.trackingArea === area ? onHover(false) : super.mouseExited(with: e) }
 }
 
-enum Tab { case review, capture }
+enum Tab { case review, capture, notes }
 
 @MainActor
 final class Nav: ObservableObject {
@@ -116,6 +116,7 @@ struct RootView: View {
     @ObservedObject var edit: Edit
     @ObservedObject var review: Review
     @ObservedObject var capture: Capture
+    let notes: Notes
     let act: (Action) -> Void
     enum Action { case collapse, shoot, settings, quit }
 
@@ -170,6 +171,7 @@ struct RootView: View {
         HStack(spacing: 4) {
             tab("复习", .review)
             tab("提问", .capture)
+            tab("笔记", .notes)
             Spacer(minLength: notch.width + 16)
             icon(nav.pinned ? "pin.fill" : "pin", nav.pinned ? "取消固定" : "固定，点别处也不收回") { nav.pinned.toggle() }
             icon("gearshape", "设置") { act(.settings) }
@@ -192,9 +194,10 @@ struct RootView: View {
 
     @ViewBuilder private var content: some View {
         Group {
-            if edit.path != nil { EditView(edit: edit) } else {
+            if edit.path != nil { EditView(edit: edit) { edit.open(nil); nav.tab = .review; review.ungrade() } } else {
                 switch nav.tab {
-                case .review: ReviewView(review: review, editNote: edit.open)
+                case .review: ReviewView(review: review, editNote: { edit.open($0) })
+                case .notes: NotesView(notes: notes, open: { review.openNote($0) }, manage: { edit.open($0, $1) })
                 case .capture: CaptureView(capture: capture, shoot: { act(.shoot) }, openNote: { review.openNote($0) }, undoWrite: { _ = try await capture.core.call("undo_write") })
                 }
             }

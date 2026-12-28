@@ -65,9 +65,33 @@ enum Snapshot {
         await save("2-复习")
         d.edit.open(r.question?.path)
         d.edit.wish = "在简略回答末尾补一句：调用可能超时"
-        d.edit.propose()
+        d.edit.preview()
         await wait { !d.edit.busy }
         await save("3-改笔记")
+        // 改题目：起名、预览、写入、评判不算
+        let old = r.question?.path ?? ""
+        d.edit.set(.title)
+        d.edit.suggest()
+        await wait { !d.edit.busy }
+        d.edit.title = d.edit.titles.first ?? "新题目"
+        d.edit.preview()
+        await wait { !d.edit.busy }
+        await save("3b-改题目")
+        d.edit.write()
+        await wait { !d.edit.busy }
+        await save("3c-已改名")
+        print("改名：\(old) → \(r.question?.path ?? "")，题目：\(r.question?.text ?? "")")
+        d.edit.open(nil)
+        r.ungrade()
+        try? await Task.sleep(for: .milliseconds(200))
+        await wait { r.stage == .asking }
+        print("评判不算后重新出题：\(r.question?.text ?? "")")
+        d.show(.notes)
+        d.notes.text = "inode"
+        await save("3d-搜索", after: 900)
+        if let h = d.notes.hits.first { d.edit.open(h.id, .delete) }
+        await wait { !d.edit.busy }
+        await save("3e-删除")
         d.edit.open(nil)
 
         d.show(.capture)
@@ -78,7 +102,7 @@ enum Snapshot {
         await wait { c.asked == nil }
         await save("4-提问")
         c.makeDraft()
-        await wait { !c.drafting }
+        await wait { !c.drafting && !c.attaching }
         await save("5-起草")
         c.write()
         await wait { c.saved != nil || c.error != nil }

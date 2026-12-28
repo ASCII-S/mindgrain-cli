@@ -17,6 +17,13 @@ struct Question {
         position = j["position"] as? String
         note = j["note"] as? String
     }
+    /// 元数据里的问题改名后不变；卡片的问题就是文件名。
+    func moved(to: String, id: String?) -> Question? {
+        var j: JSON = ["id": id ?? self.id, "question": id == nil ? text : ((to as NSString).lastPathComponent as NSString).deletingPathExtension, "path": to, "kind": kind]
+        j["position"] = position
+        j["note"] = note
+        return Question(j)
+    }
     var folder: String { (path as NSString).deletingLastPathComponent }
 }
 
@@ -163,6 +170,21 @@ final class Review: ObservableObject {
         Task {
             do { let own = grade == nil; show(try await core.call(own ? "grade" : "regrade", ["id": q.id, "grade": g.rawValue])); if own { canLeave = true } }
             catch { self.error = error.localizedDescription }
+        }
+    }
+
+    /// 笔记改名后，当前这题跟着换。
+    func renamed(_ from: String, _ to: String, _ id: String?) {
+        guard let q = question, q.path == from else { return }
+        question = q.moved(to: to, id: id)
+    }
+    /// 这一题的笔记删掉了，直接去下一题。
+    func deleted(_ path: String) { if question?.path == path { Task { await load() } } }
+    /// 题目不好造成的评判不算，按新题目重新考。
+    func ungrade() {
+        guard let q = question, grade != nil else { return }
+        Task {
+            do { _ = try await core.call("ungrade", ["id": q.id]); await load() } catch { self.error = error.localizedDescription }
         }
     }
 

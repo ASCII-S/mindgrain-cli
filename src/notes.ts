@@ -1,15 +1,16 @@
+import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
-import type { Config } from './config.ts'
+import { matches, type Config } from './config.ts'
 import { insideVault, localFile, writeAtomic } from './files.ts'
 import { parseDoc, withMeta } from './markdown.ts'
-import { listMarkdown } from './scan.ts'
+import { linkResolver, listMarkdown, prereqNames } from './scan.ts'
 
-/** 一次待确认的改动。before 为 null 表示新建。 */
-export type Change = { path: string; before: string | null; after: string }
+/** 一个文件的改动。before 为 null 表示新建，after 为 null 表示删除。 */
+export type Change = { path: string; before: string | null; after: string | null }
+/** 一次待确认的操作，要么全部生效，要么都不动。改动里的路径都是改名前的。 */
+export type Plan = { changes: Change[]; move?: { from: string; to: string } }
 export type DiffLine = { kind: 'same' | 'add' | 'del' | 'gap'; text: string }
-
-const UNDO = 'note-undo.json'
 
 /** 新文档的文件名：去掉文件系统和 Obsidian 链接不支持的字符。 */
 export const safeName = (title: string) => title.normalize('NFC').replace(/[\\/:*"<>|#^[\]]/g, ' ').replace(/\s+/g, ' ').trim().replace(/^\.+/, '').slice(0, 80)
@@ -71,42 +72,159 @@ export function diff(before: string, after: string, around = 2): DiffLine[] {
   return all.flatMap((l, i) => (near[i] ? [l] : near[i - 1] || i === 0 ? [{ kind: 'gap' as const, text: '' }] : []))
 }
 
-/** 用户确认后写入。原文在这期间变过就拒绝，避免盖掉别处的修改。 */
-export function writeNote(vault: string, { path: rel, before, after }: Change): { path: string } {
-  if (!after.trim()) throw new Error('内容是空的')
-  const doc = parseDoc(after)
-  if (doc.error) throw new Error(`元数据有语法错误，未写入：${doc.error}`)
-  if (before === null) {
-    const root = fs.realpathSync(vault)
-    const clean = path.posix.normalize(rel.normalize('NFC'))
-    if (path.isAbsolute(clean) || clean.split('/').some((p) => p === '..' || p.startsWith('.')) || !clean.endsWith('.md')) throw new Error(`不能写到这里：${rel}`)
-    const folder = path.join(root, path.dirname(clean))
-    if (!fs.existsSync(folder)) throw new Error(`没有这个文件夹：${path.dirname(clean)}`)
-    if (!(fs.realpathSync(folder) + path.sep).startsWith(root + path.sep)) throw new Error(`不能写到这里：${rel}`)
-    const name = path.basename(clean).toLowerCase()
-    const twin = listMarkdown(root).find((f) => path.basename(f.rel).toLowerCase() === name)
-    if (twin) throw new Error(`已经有同名文档：${twin.rel}`)
-    fs.writeFileSync(path.join(root, clean), after, { flag: 'wx' })
-    rel = clean
-  } else {
-    const found = insideVault(vault, rel)
-    if (fs.readFileSync(found.abs, 'utf8') !== before) throw new Error('这篇文档刚才又变过，请重新生成修改')
-    writeAtomic(found.abs, after)
-    rel = found.rel
+/** 写入前逐个核对：原文在这期间变过、路径不对或重名，就整组放弃。返回每个文件的绝对路径。 */
+function verify(vault: string, plan: Plan): Map<Change, string> {
+  const root = fs.realpathSync(vault), abs = new Map<Change, string>()
+  if (!plan.changes.length && !plan.move) throw new Error('没有要写入的内容')
+  for (const c of plan.changes) {
+    if (c.before === null) { abs.set(c, newFile(root, c.path)); continue }
+    const found = insideVault(vault, c.path)
+    if (fs.readFileSync(found.abs, 'utf8') !== c.before) throw new Error(`${found.rel} 刚才又变过，请重新生成修改`)
+    abs.set(c, found.abs)
   }
-  writeAtomic(localFile(vault, UNDO), JSON.stringify({ path: rel, before, after } satisfies Change))
-  return { path: rel }
+  for (const { path: rel, before, after } of plan.changes) {
+    if (after === null) continue
+    if (!after.trim()) throw new Error('内容是空的')
+    const { error } = parseDoc(after)
+    // 原来就有的语法错误不拦，例如只是改了别处的链接
+    if (error && !(before !== null && parseDoc(before).error)) throw new Error(`${rel} 的元数据有语法错误，未写入：${error}`)
+  }
+  return abs
 }
 
-/** 撤回最近一次写入；写入后又改过的不动。 */
-export function undoNote(vault: string): { path: string; removed: boolean } {
-  const file = localFile(vault, UNDO)
-  if (!fs.existsSync(file)) throw new Error('没有可以撤回的写入')
-  const { path: rel, before, after } = JSON.parse(fs.readFileSync(file, 'utf8')) as Change
-  const { abs } = insideVault(vault, rel)
-  if (fs.readFileSync(abs, 'utf8') !== after) throw new Error('写入后又改过，不能自动撤回')
-  if (before === null) fs.rmSync(abs)
-  else writeAtomic(abs, before)
-  fs.rmSync(file)
-  return { path: rel, removed: before === null }
+function newFile(root: string, rel: string, except?: string): string {
+  const clean = path.posix.normalize(rel.normalize('NFC'))
+  if (path.isAbsolute(clean) || clean.split('/').some((p) => p === '..' || p.startsWith('.')) || !clean.endsWith('.md')) throw new Error(`不能写到这里：${rel}`)
+  const folder = path.join(root, path.dirname(clean))
+  if (!fs.existsSync(folder)) throw new Error(`没有这个文件夹：${path.dirname(clean)}`)
+  if (!(fs.realpathSync(folder) + path.sep).startsWith(root + path.sep)) throw new Error(`不能写到这里：${rel}`)
+  const name = path.basename(clean).toLowerCase()
+  const twin = listMarkdown(root).find((f) => path.basename(f.rel).toLowerCase() === name && f.rel !== except)
+  if (twin) throw new Error(`已经有同名文档：${twin.rel}`)
+  return path.join(root, clean)
+}
+
+/** 用户确认后整组写入；中途失败就全部还原。 */
+export function apply(vault: string, plan: Plan) {
+  const abs = verify(vault, plan), root = fs.realpathSync(vault)
+  const target = plan.move && newFile(root, plan.move.to, plan.move.from)
+  const source = plan.move && insideVault(vault, plan.move.from).abs
+  const done: Change[] = []
+  try {
+    for (const c of plan.changes) {
+      const file = abs.get(c)!
+      done.push(c)
+      if (c.after === null) trash(vault, file)
+      else if (c.before === null) fs.writeFileSync(file, c.after, { flag: 'wx' })
+      else writeAtomic(file, c.after)
+    }
+    if (source && target) fs.renameSync(source, target)
+  } catch (e) {
+    for (const c of done.reverse()) {
+      const file = abs.get(c)!
+      if (c.before !== null) writeAtomic(file, c.before)
+      else if (fs.existsSync(file) && fs.readFileSync(file, 'utf8') === c.after) fs.rmSync(file)
+    }
+    throw e
+  }
+}
+
+/** 移到系统废纸篓；老系统没有这个命令时，移到知识库的 .mindgrain/trash。 */
+function trash(vault: string, file: string) {
+  if (process.platform === 'darwin' && fs.existsSync('/usr/bin/trash') && !process.env.MINDGRAIN_TODAY) {
+    execFileSync('/usr/bin/trash', [file], { stdio: 'ignore' })
+    if (!fs.existsSync(file)) return
+  }
+  fs.renameSync(file, localFile(vault, 'trash', `${Date.now()}-${path.basename(file)}`))
+}
+
+/** 撤回：每个文件都还是写入后的样子才动手。 */
+export function revert(vault: string, plan: Plan) {
+  const { move } = plan
+  const now = (rel: string) => (move && rel === move.from ? move.to : rel)
+  const root = fs.realpathSync(vault)
+  const files = plan.changes.map((c) => {
+    if (c.after === null) return newFile(root, c.path)
+    const { abs } = insideVault(vault, now(c.path))
+    if (fs.readFileSync(abs, 'utf8') !== c.after) throw new Error(`${now(c.path)} 写入后又改过，不能自动撤回`)
+    return abs
+  })
+  if (move && !plan.changes.some((c) => c.path === move.from)) insideVault(vault, move.to)
+  plan.changes.forEach((c, i) => (c.before === null ? fs.rmSync(files[i]!) : writeAtomic(files[i]!, c.before)))
+  if (move) fs.renameSync(path.join(root, move.to), path.join(root, move.from))
+}
+
+/** 逐个处理正文和元数据里的 [[链接]]；代码里的不算链接。f 返回 null 表示不改。 */
+function mapLinks(text: string, f: (l: { embed: string; name: string; tail: string; alias?: string }) => string | null): string {
+  const code = /^ {0,3}(`{3,}|~{3,})[\s\S]*?(?:^ {0,3}\1[`~]*[ \t]*$|(?![\s\S]))|`[^`\n]*`|(!?)\[\[([^\]|#^\n]*?)(\\?(?:[#^|][^\]\n]*)?)\]\]/gm
+  return text.replace(code, (all, _fence, embed, name, tail) => {
+    if (name === undefined || !name.trim()) return all
+    return f({ embed, name: name.trim(), tail, alias: /\|(.*)$/.exec(tail)?.[1] }) ?? all
+  })
+}
+
+type Vault = { files: { rel: string; text: string }[]; points: (name: string, to: string) => boolean }
+function readAll(vault: string): Vault {
+  const files = listMarkdown(vault).map(({ rel, abs }) => ({ rel, text: fs.readFileSync(abs, 'utf8') }))
+  const resolve = linkResolver(files.map((f) => f.rel))
+  return { files, points: (name, to) => resolve(name) === to }
+}
+
+/** 改名：同一文件夹里换个文件名，并更新所有指向它的链接。 */
+export function planRename(vault: string, file: string, title: string): Plan {
+  const { rel } = insideVault(vault, file)
+  const name = safeName(title)
+  if (!name) throw new Error('新题目不能为空')
+  const to = path.posix.join(path.posix.dirname(rel), `${name}.md`)
+  if (to === rel) throw new Error('和原来的题目一样')
+  newFile(fs.realpathSync(vault), to, rel)
+  const { files, points } = readAll(vault)
+  const changes = files.flatMap(({ rel: at, text }): Change[] => {
+    const after = mapLinks(text, ({ embed, name: old, tail }) => {
+      if (!points(old, rel)) return null
+      const dir = old.includes('/') ? old.slice(0, old.lastIndexOf('/') + 1) : ''
+      return `${embed}[[${dir}${name}${tail}]]`
+    })
+    return after === text ? [] : [{ path: at, before: text, after }]
+  })
+  return { changes, move: { from: rel, to } }
+}
+
+/** 删除：移到废纸篓。只放了这个链接的列表项一并去掉，句子里的链接变成普通文字，前置里的也去掉。 */
+export function planDelete(vault: string, file: string): Plan {
+  const { rel, abs } = insideVault(vault, file)
+  const { files, points } = readAll(vault)
+  const changes = files.flatMap(({ rel: at, text }): Change[] => {
+    if (at === rel) return []
+    let next = text
+    const { meta, error } = parseDoc(text)
+    if (!error && meta.prerequisites) {
+      const names = prereqNames(meta), kept = names.filter((n) => !points(n, rel))
+      if (kept.length < names.length) next = withMeta(next, { prerequisites: kept.length ? kept.map((n) => `[[${n}]]`) : null })
+    }
+    const doc = parseDoc(next), head = next.slice(0, next.length - doc.body.length)
+    // 用两个不会出现在笔记里的字符标出换掉的位置
+    const body = mapLinks(doc.body, ({ embed, name, alias }) => (points(name, rel) ? `\u0001${embed ? '' : alias ?? name}\u0002` : null))
+      .split('\n').filter((l) => !/^\s*(?:[-*+]|\d+\.)\s+\u0001[^\u0002]*\u0002\s*$/.test(l)).join('\n').replace(/[\u0001\u0002]/g, '')
+    next = head + body
+    return next === text ? [] : [{ path: at, before: text, after: next }]
+  })
+  return { changes: [...changes, { path: rel, before: fs.readFileSync(abs, 'utf8'), after: null }] }
+}
+export type MapInfo = { path: string; purpose: string }
+/** 目录文档：配置里 skip 规则认出来的那些。 */
+export function maps(vault: string, config: Config): MapInfo[] {
+  if (!config.skip.length) return []
+  const open = new Set(folders(vault, config))
+  return listMarkdown(vault).filter((f) => open.has(path.posix.dirname(f.rel))).flatMap(({ rel, abs }) => {
+    const doc = parseDoc(fs.readFileSync(abs, 'utf8'))
+    if (!config.skip.some((r) => matches(doc.meta, r))) return []
+    return [{ path: rel, purpose: doc.body.split('\n').find((l) => l.trim() && !/^\s*(#|```|>|-)/.test(l))?.trim().slice(0, 80) ?? '' }]
+  })
+}
+
+/** 往目录里挂链接只能加行：原有的每一行都必须还在，而且确实加上了这张卡。 */
+export function checkAttach(before: string, after: string, title: string) {
+  if (diff(before, after, 0).some((l) => l.kind === 'del')) throw new Error('AI 动了目录里原有的内容，已放弃')
+  if (!after.includes(`[[${title}]]`)) throw new Error('AI 没有把卡片挂上去')
 }

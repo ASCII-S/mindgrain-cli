@@ -60,7 +60,7 @@ struct ReviewView: View {
             Text(review.due).foregroundStyle(.secondary)
             Spacer()
             gradeMenu("改判")
-            Button("改笔记") { if let p = review.question?.path { editNote(p) } }
+            Button("修改") { if let p = review.question?.path { editNote(p) } }
             Button("打开") { review.openNote() }.help("在 Obsidian 里打开")
         }
         ScrollViewReader { proxy in

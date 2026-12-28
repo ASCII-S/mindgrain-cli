@@ -2,20 +2,20 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { check } from './check.ts'
 import { parseConfig } from './config.ts'
-import { insideVault } from './files.ts'
+import { insideVault, localFile, writeAtomic } from './files.ts'
 import * as inbox from './inbox.ts'
 import * as learn from './learn.ts'
-import { undoNote, writeNote, type Change } from './notes.ts'
+import { apply, diff, planDelete, planRename, revert, type Plan } from './notes.ts'
 import { docState, graph, notReady, setPrereqs } from './prereq.ts'
-import { enroll, forget, loadProgress, relink, undo, update, type Row } from './progress.ts'
+import { enroll, follow, forget, loadProgress, putBack, relink, undo, update, type Row } from './progress.ts'
 import { setQa } from './qa.ts'
 import { capture, pending, saveQuestions } from './questions.ts'
 import { count, daysBetween, grade, GRADES, HARD_LAPSES, learnt, localToday, pullForward, queue, resolveFolder, reviewedOn, type Grade } from './review.ts'
-import { inFolder, scan } from './scan.ts'
+import { cardId, inFolder, scan } from './scan.ts'
 import { search } from './search.ts'
 
 /** 全部命令的实现。命令行和常驻服务都调用这里，规则只有一份。 */
-export type Options = { folder?: string; more?: boolean; from?: string; card?: string; keep?: boolean; for?: string; forgot?: string[] }
+export type Options = { folder?: string; more?: boolean; from?: string; card?: string; keep?: boolean; write?: boolean; for?: string; forgot?: string[] }
 export type Command = (vault: string, configText: string, args: string[], o: Options) => unknown
 
 export function open(vault: string, configText: string) {
@@ -126,15 +126,41 @@ function enrollDocs(vault: string, text: string, files: string[]) {
   return { first_review: enroll(vault, s.rows, rows).map((r) => ({ path: r.path, due: r.due })) }
 }
 
-export function writeAndEnroll(vault: string, text: string, change: Change) {
-  const { path: rel } = writeNote(vault, change)
-  const reviewable = change.before === null && open(vault, text).g.docs.has(rel)
-  return { path: rel, ...(reviewable && enrollDocs(vault, text, [rel])) }
+/** 给用户看的改动。 */
+export const preview = (plan: Plan) => ({
+  plan, ...(plan.move && { rename: plan.move }),
+  files: plan.changes.map((c) => ({ path: c.path, ...(c.after === null ? { deleted: true, diff: [] } : { diff: diff(c.before ?? '', c.after) }) })),
+})
+
+const JOURNAL = 'note-undo.json'
+/** 写入一组改动，进度跟着走，并记下怎么撤回。 */
+export function writePlan(vault: string, text: string, plan: Plan) {
+  apply(vault, plan)
+  const { move, changes } = plan, main = changes.find((c) => c.before === null || c.after === null) ?? changes[0]
+  const items = () => scan(vault, parseConfig(text)).items
+  const rows = changes.filter((c) => c.after === null).flatMap((c) => forget(vault, c.path))
+  if (move) follow(vault, move.from, move.to, items())
+  writeAtomic(localFile(vault, JOURNAL), JSON.stringify({ plan, rows }))
+  const made = changes.filter((c) => c.before === null).map((c) => c.path)
+  const reviewable = made.length ? made.filter((p) => open(vault, text).g.docs.has(p)) : []
+  return {
+    path: move?.to ?? main!.path, ...(move && { from: move.from, id: items().find((i) => i.path === move.to && i.from === 'card')?.id }),
+    ...(reviewable.length && enrollDocs(vault, text, reviewable)),
+  }
 }
+/** 撤回最近一次写入。 */
 function undoWrite(vault: string, text: string) {
-  const r = undoNote(vault)
-  if (r.removed) forget(vault, loadProgress(vault, scan(vault, parseConfig(text)).items).rows, r.path)
-  return r
+  const file = localFile(vault, JOURNAL)
+  if (!fs.existsSync(file)) fail('没有可以撤回的写入')
+  const { plan, rows } = JSON.parse(fs.readFileSync(file, 'utf8')) as { plan?: Plan; rows: Row[] }
+  if (!plan) return fail('没有可以撤回的写入')
+  revert(vault, plan)
+  fs.rmSync(file)
+  for (const c of plan.changes) if (c.before === null) forget(vault, c.path)
+  if (plan.move) follow(vault, plan.move.to, plan.move.from, scan(vault, parseConfig(text)).items)
+  putBack(vault, rows)
+  const made = plan.changes.find((c) => c.before === null)
+  return { path: made?.path ?? plan.move?.from ?? plan.changes.at(-1)!.path, removed: !!made, ...(plan.move && { from: plan.move.to, id: cardId(plan.move.from) }) }
 }
 
 const stdin = (): unknown => JSON.parse(fs.readFileSync(0, 'utf8'))
@@ -161,12 +187,16 @@ export const CONTENT: Record<string, Command> = {
       dependents: s.states(s.g.dependents(rel)),
     }
   },
-  /** 新建或整篇替换一篇文档；新文档能复习的话，明天开始考。 */
-  note(vault, text, [action, file = '']) {
+  /** 新建、替换、改名、删除一篇文档；新文档能复习的话，明天开始考。 */
+  note(vault, text, [action, file = '', ...args], o) {
+    if (action === 'rename' || action === 'delete') {
+      const plan = action === 'rename' ? planRename(vault, file, args.join(' ')) : planDelete(vault, file)
+      return o.write ? writePlan(vault, text, plan) : { ...preview(plan), hint: '还没有改动；确认后加 --write' }
+    }
     if (action === 'undo') return undoWrite(vault, text)
-    if (action !== 'write' || !file) fail('用法：note write <文件>，或 note undo')
+    if (action !== 'write' || !file) fail('用法：note write|rename|delete <文件>，或 note undo')
     const abs = path.join(vault, file)
-    return writeAndEnroll(vault, text, { path: file, before: fs.existsSync(abs) ? fs.readFileSync(abs, 'utf8') : null, after: fs.readFileSync(0, 'utf8') })
+    return writePlan(vault, text, { changes: [{ path: file, before: fs.existsSync(abs) ? fs.readFileSync(abs, 'utf8') : null, after: fs.readFileSync(0, 'utf8') }] })
   },
   inbox(_, __, [action = 'list', ...args]) {
     if (action === 'list') return inbox.list()

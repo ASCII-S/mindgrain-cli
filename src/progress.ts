@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { localFile, writeAtomic } from './files.ts'
-import type { Item } from './scan.ts'
+import { cardId, type Item } from './scan.ts'
 
 /** 一个问题当前的复习进度。日期都是本地日期 YYYY-MM-DD。 */
 export type Row = {
@@ -87,11 +87,33 @@ export function enroll(vault: string, rows: Map<string, Row>, learnt: Row[]): Ro
   return added
 }
 
-/** 新文档被撤回时，去掉它还没考过的登记。 */
-export function forget(vault: string, rows: Map<string, Row>, doc: string) {
-  const gone = [...rows.values()].filter((r) => r.path === doc && r.reps === 0)
+/** 去掉一篇文档的进度，返回去掉的，供撤回时放回。 */
+export function forget(vault: string, doc: string): Row[] {
+  const rows = readRows(vault), gone = [...rows.values()].filter((r) => r.path === doc)
   for (const r of gone) rows.delete(r.id)
   if (gone.length) save(vault, rows)
+  return gone
+}
+export function putBack(vault: string, old: Row[]) {
+  const rows = readRows(vault), lost = old.filter((r) => !rows.has(r.id))
+  for (const r of lost) rows.set(r.id, r)
+  if (lost.length) save(vault, rows)
+}
+
+/** 文档改名后，进度和“撤回评判”的记录都跟过去。卡片的 ID 由路径算出，所以会变。 */
+export function follow(vault: string, from: string, to: string, items: Item[]) {
+  const oldId = cardId(from), now = new Map(items.filter((i) => i.path === to).map((i) => [i.id, i]))
+  const fix = <T extends Row | null>(r: T): T => {
+    if (!r || r.path !== from) return r
+    const id = r.id === oldId ? cardId(to) : r.id
+    return { ...r, id, path: to, hash: now.get(id)?.hash ?? r.hash }
+  }
+  const rows = new Map([...readRows(vault).values()].map(fix).map((r) => [r.id, r]))
+  save(vault, rows)
+  if (fs.existsSync(undoFile(vault))) {
+    const u = JSON.parse(fs.readFileSync(undoFile(vault), 'utf8')) as { id: string; before: Row | null; after: Row; moved?: Row[] }
+    if (u.after.path === from) writeAtomic(undoFile(vault), JSON.stringify({ ...u, id: fix(u.after).id, before: fix(u.before), after: fix(u.after), moved: u.moved?.map(fix) }))
+  }
 }
 
 /** 撤回最近一题。 */

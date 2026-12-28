@@ -84,7 +84,9 @@ test('收集：立刻保存在本机；追问沿用会话；起草、修改、�
   fs.mkdirSync(path.join(s.vault, 'A'))
   fs.writeFileSync(path.join(s.vault, 'A/戊是什么.md'), '---\ndoc: card\n---\n戊\n')
   fs.writeFileSync(path.join(s.vault, 'RULES.md'), '规则')
-  fs.appendFileSync(path.join(s.vault, '.mindgrain/config.yml'), 'guide: RULES.md\n')
+  const map = path.join(s.vault, 'A/Topic.md'), outline = '---\ndoc: map\n---\n范围。\n- **一**\n  - [[戊是什么]]\n'
+  fs.writeFileSync(map, outline)
+  fs.appendFileSync(path.join(s.vault, '.mindgrain/config.yml'), 'guide: RULES.md\nskip: [{doc: map}]\n')
   const png = path.join(s.root, 'x.png')
   fs.writeFileSync(png, 'png')
   const c = (await s.call('capture_new', { text: ' 丁 ', image: png, source: { app: 'Safari', url: 'https://x' } })).result
@@ -104,7 +106,18 @@ test('收集：立刻保存在本机；追问沿用会话；起草、修改、�
   const target = path.join(s.vault, 'A/丁 是什么.md')
   assert.equal(fs.existsSync(target), false)
   assert.match((await s.call('write', { draft: { ...d, title: '戊是什么' } })).error, /同名/)
-  assert.match((await s.call('write', { change: { path: '../x.md', before: null, after: 'x' } })).error, /不能写到/)
+  assert.match((await s.call('write', { plan: { changes: [{ path: '../x.md', before: null, after: 'x' }] } })).error, /不能写到/)
+  assert.equal(d.map, 'A/Topic.md')
+  const at = (await s.call('attach', { path: d.map, draft: d })).result
+  assert.deepEqual(at.files[0].diff.filter((l: any) => l.kind === 'add').map((l: any) => l.text), ['  - [[丁 是什么]]'])
+  assert.match((await s.call('attach', { path: d.map, draft: { ...d, text: '乱挂' } })).error, /动了目录里原有的内容/)
+  assert.equal(fs.readFileSync(map, 'utf8'), outline)
+  // 挂好之后又改了标题，链接跟着变；撤回时两篇一起恢复
+  const renamed = (await s.call('write', { draft: { ...d, title: '丁到底是什么' }, attach: at.attach })).result
+  assert.equal(renamed.path, 'A/丁到底是什么.md')
+  assert.match(fs.readFileSync(map, 'utf8'), /\[\[丁到底是什么\]\]/)
+  await s.call('undo_write')
+  assert.equal(fs.readFileSync(map, 'utf8'), outline)
   const w = (await s.call('write', { draft: d, id: c.id })).result
   assert.deepEqual(w.first_review, [{ path: 'A/丁 是什么.md', due: '2027-01-02' }])
   assert.equal((await s.call('capture_list')).result.items.length, 0)
@@ -116,16 +129,16 @@ test('收集：立刻保存在本机；追问沿用会话；起草、修改、�
   assert.doesNotMatch(fs.readFileSync(path.join(s.vault, '.mindgrain/progress.jsonl'), 'utf8'), /丁/)
 
   const e = (await s.call('edit', { path: '甲是什么.md', text: '改好点' })).result
-  assert.deepEqual(e.diff.filter((l: any) => l.kind === 'add' || l.kind === 'del').map((l: any) => [l.kind, l.text]), [['del', '甲是什么的答案'], ['add', '更好的答案']])
+  assert.deepEqual(e.files[0].diff.filter((l: any) => l.kind === 'add' || l.kind === 'del').map((l: any) => [l.kind, l.text]), [['del', '甲是什么的答案'], ['add', '更好的答案']])
   const file = path.join(s.vault, '甲是什么.md'), old = fs.readFileSync(file, 'utf8')
-  assert.equal(old, e.change.before)
-  await s.call('write', { change: e.change })
+  assert.equal(old, e.plan.changes[0].before)
+  await s.call('write', { plan: e.plan })
   assert.match(fs.readFileSync(file, 'utf8'), /更好的答案/)
   await s.call('undo_write')
   assert.equal(fs.readFileSync(file, 'utf8'), old)
   assert.match((await s.call('edit', { path: '甲是什么.md', text: '对不上' })).error, /对不上原文/)
   fs.appendFileSync(file, '别处改的\n')
-  assert.match((await s.call('write', { change: e.change })).error, /又变过/)
+  assert.match((await s.call('write', { plan: e.plan })).error, /又变过/)
 })
 
 test('设置：agent 可以替换和试连；没有的模型会报错；正在评判时不影响收集', async (t) => {
@@ -141,4 +154,20 @@ test('设置：agent 可以替换和试连；没有的模型会报错；正在�
   await s.call('capture_ask', { id: c.id, text: '这是什么' })
   assert.match(s.log(), /model good/)
   assert.equal((await s.call('settings')).result.vault, s.vault)
+})
+
+test('题目不好：给出新题目，改名后进度和评判跟着走，这次可以不算', async (t) => {
+  const s = start(t)
+  const q = (await s.call('next')).result
+  await s.call('explain', { id: q.id })
+  assert.deepEqual((await s.call('suggest_titles', { path: q.path })).result.titles, ['新题目一', '新题目二'])
+  const p = (await s.call('plan_rename', { path: q.path, title: '新题目一' })).result
+  assert.ok(fs.existsSync(path.join(s.vault, q.path)), '预览时不动文件')
+  const w = (await s.call('write', { plan: p.plan })).result
+  assert.deepEqual([w.path, w.from], ['新题目一.md', q.path])
+  assert.notEqual(w.id, q.id)
+  assert.equal((await s.call('today')).result.reviewed[0].question, '新题目一')
+  assert.equal((await s.call('regrade', { id: w.id, grade: 'partial' })).result.recorded, 'partial')
+  assert.equal((await s.call('ungrade', { id: w.id })).result.undone, w.id)
+  assert.equal((await s.call('today')).result.count, 0)
 })

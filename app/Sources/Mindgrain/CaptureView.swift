@@ -103,15 +103,30 @@ struct CaptureView: View {
             Button { capture.hasDraft = false } label: { Image(systemName: "chevron.left") }.buttonStyle(.borderless).help("返回对话")
             TextField("标题，也是复习时的问题", text: $capture.title).textFieldStyle(.roundedBorder).font(.headline)
         }
-        Picker("放在", selection: $capture.folder) { ForEach(capture.folders, id: \.self) { Text($0).tag($0) } }
-        if !capture.similar.isEmpty {
-            VStack(alignment: .leading, spacing: 2) {
-                Text("可能相关的旧笔记，先看看是不是已经有了：").foregroundStyle(.secondary)
-                ForEach(capture.similar, id: \.self) { p in
-                    Button((p as NSString).lastPathComponent.replacingOccurrences(of: ".md", with: "")) { openNote(p) }.buttonStyle(.link).lineLimit(1)
+        HStack {
+            if !capture.maps.isEmpty {
+                Picker("挂到", selection: Binding(get: { capture.map }, set: capture.choose)) {
+                    Text("不挂，只放进文件夹").tag("")
+                    ForEach(capture.maps, id: \.self) { Text(($0 as NSString).deletingPathExtension).tag($0) }
                 }
             }
-            .font(.caption)
+            if capture.map.isEmpty { Picker("放在", selection: $capture.folder) { ForEach(capture.folders, id: \.self) { Text($0).tag($0) } } }
+        }
+        if capture.attaching { HStack { ProgressView().controlSize(.small); Text("正在找合适的分支").font(.caption).foregroundStyle(.secondary) } }
+        if let e = capture.attachError {
+            HStack { Text("没能挂上：\(e)").font(.caption).foregroundStyle(.orange); Button("再试") { capture.choose(capture.map) }.buttonStyle(.link).font(.caption) }
+        }
+        ForEach(capture.attached) { DiffLines(lines: $0.near).lineLimit(1) }
+        if !capture.similar.isEmpty {
+            DisclosureGroup("可能相关的旧卡片（\(capture.similar.count)），先看看是不是已经有了") {
+                VStack(alignment: .leading, spacing: 2) {
+                    ForEach(capture.similar, id: \.self) { p in
+                        Button(((p as NSString).lastPathComponent as NSString).deletingPathExtension) { openNote(p) }.buttonStyle(.link).lineLimit(1)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .font(.caption).foregroundStyle(.secondary)
         }
         TextEditor(text: $capture.body).font(.system(.callout, design: .monospaced)).scrollContentBackground(.hidden)
             .padding(6).background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 8))
@@ -119,7 +134,7 @@ struct CaptureView: View {
         HStack {
             TextField("想让 AI 怎么改？也可以直接在上面改", text: $capture.wish).textFieldStyle(.roundedBorder).onSubmit(capture.makeDraft)
             if capture.drafting { ProgressView().controlSize(.small) }
-            Button("写入知识库", action: capture.write).buttonStyle(.borderedProminent).disabled(capture.drafting || capture.title.isEmpty)
+            Button("写入知识库", action: capture.write).buttonStyle(.borderedProminent).disabled(capture.drafting || capture.attaching || capture.title.isEmpty)
         }
         .disabled(capture.drafting)
     }
@@ -140,42 +155,147 @@ struct CaptureView: View {
     }
 }
 
+/// 一个文件的前后对比
+struct DiffLines: View {
+    let lines: [FileDiff.Line]
+    var body: some View {
+        VStack(alignment: .leading, spacing: 1) {
+            ForEach(lines) { l in
+                Text(l.kind == "gap" ? "…" : (l.kind == "add" ? "+ " : l.kind == "del" ? "− " : "  ") + l.text)
+                    .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 6).padding(.vertical, 2)
+                    .background(l.kind == "add" ? Color.green.opacity(0.18) : l.kind == "del" ? Color.red.opacity(0.18) : .clear)
+                    .foregroundStyle(l.kind == "add" || l.kind == "del" ? .primary : .secondary)
+            }
+        }
+        .font(.callout).textSelection(.enabled)
+    }
+}
+
 struct EditView: View {
     @ObservedObject var edit: Edit
+    let ungrade: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text("改笔记").font(.title3.weight(.semibold))
+                Picker("", selection: Binding(get: { edit.mode }, set: edit.set)) {
+                    Text("改内容").tag(Edit.Mode.content)
+                    Text("改题目").tag(Edit.Mode.title)
+                    Text("删除").tag(Edit.Mode.delete)
+                }
+                .pickerStyle(.segmented).labelsHidden().fixedSize().disabled(edit.busy || edit.written)
                 Spacer()
-                Button("关闭") { edit.open(nil) }.keyboardShortcut(.cancelAction)
+                Button("关闭") { edit.open(nil) }.keyboardShortcut(.cancelAction).disabled(edit.busy)
             }
             Text(edit.path ?? "").font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.head)
-            HStack {
-                TextField("想怎么改？例如：简略回答太长，压到两句", text: $edit.wish).textFieldStyle(.roundedBorder).onSubmit(edit.propose)
-                if edit.busy { ProgressView().controlSize(.small) }
-                Button("生成修改", action: edit.propose).disabled(edit.busy || edit.wish.isEmpty)
+            switch edit.mode {
+            case .content: content
+            case .title: title
+            case .delete: Text(edit.name).font(.headline).textSelection(.enabled)
             }
             if let e = edit.error { Text(e).font(.callout).foregroundStyle(.red).textSelection(.enabled) }
+            ScrollView { changes.frame(maxWidth: .infinity, alignment: .leading) }
+            footer
+        }
+        .padding(20)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    private var content: some View {
+        HStack {
+            TextField("想怎么改？例如：简略回答太长，压到两句", text: $edit.wish).textFieldStyle(.roundedBorder).onSubmit(edit.preview)
+            if edit.busy { ProgressView().controlSize(.small) }
+            Button("生成修改", action: edit.preview).disabled(edit.busy || edit.wish.isEmpty)
+        }
+        .disabled(edit.written)
+    }
+
+    @ViewBuilder private var title: some View {
+        HStack {
+            TextField("新题目，也是复习时的问题", text: Binding(get: { edit.title }, set: { edit.title = $0; edit.clear() }))
+                .textFieldStyle(.roundedBorder).onSubmit(edit.preview)
+            if edit.busy { ProgressView().controlSize(.small) }
+            Button("AI 起名", action: edit.suggest)
+            Button("预览", action: edit.preview).disabled(edit.title.isEmpty || edit.title == edit.name)
+        }
+        .disabled(edit.busy || edit.written)
+        if !edit.titles.isEmpty && !edit.written {
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(edit.titles, id: \.self) { t in
+                    Button(t) { edit.title = t; edit.preview() }.buttonStyle(.link).multilineTextAlignment(.leading)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private var changes: some View {
+        if edit.mode == .content { if let f = edit.files.first { DiffLines(lines: f.lines) } } else {
+            let others = edit.files.filter { !$0.deleted }
+            if edit.ready || edit.written {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(others.isEmpty ? "没有其他笔记链接着它。" : edit.mode == .title ? "同时更新 \(others.count) 篇笔记里的链接：" : "有 \(others.count) 篇笔记链接着它。列表里的这一项会去掉，句子里的链接会变成普通文字：")
+                        .foregroundStyle(.secondary)
+                    ForEach(others) { f in DisclosureGroup(f.name) { DiffLines(lines: f.lines.filter { $0.kind == "add" || $0.kind == "del" }) } }
+                }
+            }
+        }
+    }
+
+    private var footer: some View {
+        HStack {
+            Text(edit.written ? (edit.mode == .title ? "已改名" : edit.mode == .delete ? "已移到废纸篓" : "已写入")
+                : edit.mode == .content && edit.ready ? "绿色是改后，红色是改前" : "确认前不会改动文件").foregroundStyle(.secondary)
+            Spacer()
+            if edit.written {
+                if edit.canUngrade { Button("刚才的评判不算") { ungrade() }.help("题目不清楚造成的，按新题目重新考") }
+                Button("撤回", action: edit.undo)
+            } else if edit.mode == .delete {
+                Button("移到废纸篓", role: .destructive, action: edit.write).disabled(!edit.ready)
+            } else {
+                Button(edit.mode == .title ? "改名" : "写入", action: edit.write).buttonStyle(.borderedProminent).disabled(!edit.ready)
+            }
+        }
+        .disabled(edit.busy)
+    }
+}
+
+struct NotesView: View {
+    @ObservedObject var notes: Notes
+    let open: (String) -> Void
+    let manage: (String, Edit.Mode) -> Void
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            TextField("搜索笔记，多个关键词用空格隔开", text: $notes.text).textFieldStyle(.roundedBorder).focused($focused)
+                .onChange(of: notes.text) { notes.search() }.onSubmit { notes.search(after: 0) }
+            if let e = notes.error { Text(e).font(.callout).foregroundStyle(.red) }
+            if notes.hits.isEmpty && notes.searched { Text("没有找到").foregroundStyle(.secondary) }
             ScrollView {
-                VStack(alignment: .leading, spacing: 1) {
-                    ForEach(edit.lines) { l in
-                        Text(l.kind == "gap" ? "…" : (l.kind == "add" ? "+ " : l.kind == "del" ? "− " : "  ") + l.text)
-                            .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 6).padding(.vertical, 2)
-                            .background(l.kind == "add" ? Color.green.opacity(0.18) : l.kind == "del" ? Color.red.opacity(0.18) : .clear)
-                            .foregroundStyle(l.kind == "add" || l.kind == "del" ? .primary : .secondary)
+                LazyVStack(alignment: .leading, spacing: 10) {
+                    ForEach(notes.hits) { h in
+                        HStack(alignment: .firstTextBaseline) {
+                            Button { open(h.id) } label: {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(h.name).lineLimit(1)
+                                    Text(h.line).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain).help("在 Obsidian 里打开\n\(h.id)")
+                            Menu("修改") {
+                                Button("改内容") { manage(h.id, .content) }
+                                Button("改题目") { manage(h.id, .title) }
+                                Button("删除…") { manage(h.id, .delete) }
+                            }
+                            .fixedSize()
+                        }
                     }
                 }
-                .font(.callout).textSelection(.enabled)
-            }
-            HStack {
-                Text(edit.written ? "已写入" : edit.lines.isEmpty ? "确认前不会改动文件" : "绿色是改后，红色是改前").foregroundStyle(.secondary)
-                Spacer()
-                if edit.written { Button("撤回", action: edit.undo) }
-                else { Button("写入", action: edit.write).buttonStyle(.borderedProminent).disabled(edit.lines.isEmpty || edit.busy) }
             }
         }
         .padding(20)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .onAppear { focused = true; notes.search(after: 0) }
     }
 }

@@ -37,6 +37,14 @@ final class Capture: ObservableObject {
     @Published var wish = ""
     @Published var hasDraft = false
     @Published var saved: String?
+    /// 挂到哪个目录；空表示不挂
+    @Published var maps: [String] = []
+    @Published var map = ""
+    @Published var attaching = false
+    @Published var attachError: String?
+    @Published var attached: [FileDiff] = []
+    private var attach: JSON?
+    private var attachRun = 0
 
     let core: Core
     init(_ core: Core) { self.core = core }
@@ -62,6 +70,7 @@ final class Capture: ObservableObject {
         current = c
         (question, reply, wish, error, saved) = ("", "", "", nil, nil)
         (hasDraft, similar) = (false, [])
+        dropAttach()
     }
 
     func ask() {
@@ -103,67 +112,208 @@ final class Capture: ObservableObject {
         (drafting, error) = (true, nil)
         Task {
             do {
-                folders = try await core.call("folders")["folders"] as? [String] ?? []
+                let f = try await core.call("folders")
+                folders = f["folders"] as? [String] ?? []
+                maps = f["maps"] as? [String] ?? []
+                let again = hasDraft, chosen = map
                 let r = try await core.call("draft", p)
                 title = r["title"] as? String ?? ""
                 folder = r["folder"] as? String ?? ""
                 body = r["text"] as? String ?? ""
                 similar = r["similar"] as? [String] ?? []
                 (hasDraft, wish) = (true, "")
+                // 重写时保留用户选过的目录
+                choose(again ? chosen : r["map"] as? String ?? "")
             } catch { self.error = error.localizedDescription }
             drafting = false
+        }
+    }
+
+    private func dropAttach() {
+        attachRun += 1
+        (attach, attached, attachError, attaching) = (nil, [], nil, false)
+    }
+    /// 选目录：卡片放进它的文件夹，并预览挂在哪个分支下。
+    func choose(_ m: String) {
+        map = m
+        dropAttach()
+        guard !m.isEmpty else { return }
+        let dir = (m as NSString).deletingLastPathComponent
+        folder = dir.isEmpty ? "." : dir
+        attaching = true
+        let run = attachRun
+        Task {
+            do {
+                let r = try await core.call("attach", ["path": m, "draft": draft])
+                guard run == attachRun else { return }
+                attach = r["attach"] as? JSON
+                attached = FileDiff.list(r)
+            } catch {
+                guard run == attachRun else { return }
+                attachError = error.localizedDescription
+            }
+            attaching = false
         }
     }
 
     func write() {
         guard let c = current else { return }
         error = nil
+        var p: JSON = ["draft": draft, "id": c.id]
+        if let attach { p["attach"] = attach }
         Task {
             do {
-                saved = try await core.call("write", ["draft": draft, "id": c.id])["path"] as? String
+                saved = try await core.call("write", p)["path"] as? String
                 await refresh()
             } catch { self.error = error.localizedDescription }
         }
     }
 }
 
-/// 按要求修改一篇已有的笔记：先看改动，确认后写入。
+/// 一个文件的改动预览
+struct FileDiff: Identifiable {
+    struct Line: Identifiable { let id: Int; let kind, text: String }
+    let path: String, deleted: Bool, lines: [Line]
+    var id: String { path }
+    var name: String { ((path as NSString).lastPathComponent as NSString).deletingPathExtension }
+    init(_ j: JSON) {
+        path = j["path"] as? String ?? ""
+        deleted = j["deleted"] as? Bool ?? false
+        lines = (j["diff"] as? [JSON] ?? []).enumerated().map { Line(id: $0, kind: $1["kind"] as? String ?? "", text: $1["text"] as? String ?? "") }
+    }
+    /// 只看改动和紧挨着的一行
+    var near: [Line] {
+        lines.indices.filter { i in lines[i].kind != "gap" && [i - 1, i, i + 1].contains { lines.indices.contains($0) && ["add", "del"].contains(lines[$0].kind) } }.map { lines[$0] }
+    }
+    static func list(_ j: JSON) -> [FileDiff] { (j["files"] as? [JSON] ?? []).map(FileDiff.init) }
+}
+
+/// 改内容、改题目或删除一篇笔记：先看改动，确认后写入，可以撤回。
 @MainActor
 final class Edit: ObservableObject {
-    struct Line: Identifiable { let id: Int; let kind, text: String }
+    enum Mode { case content, title, delete }
     @Published var path: String?
+    @Published var mode = Mode.content
     @Published var wish = ""
+    @Published var title = ""
+    @Published var titles: [String] = []
     @Published var busy = false
-    @Published var lines: [Line] = []
+    @Published var files: [FileDiff] = []
     @Published var error: String?
     @Published var written = false
-    private var change: JSON?
+    /// 改名后，刚才那题的评判可以不算
+    @Published var canUngrade = false
+    /// 改名或撤回改名后通知复习界面：旧路径、新路径、新的问题 ID
+    var renamed: (String, String, String?) -> Void = { _, _, _ in }
+    var gradedPath: () -> String? = { nil }
+    var deleted: (String) -> Void = { _ in }
+    private var plan: JSON?
     let core: Core
     init(_ core: Core) { self.core = core }
 
-    func open(_ p: String?) {
+    var name: String { (((path ?? "") as NSString).lastPathComponent as NSString).deletingPathExtension }
+
+    func open(_ p: String?, _ m: Mode = .content) {
         path = p
-        (wish, lines, error, written, change) = ("", [], nil, false, nil)
+        set(m)
     }
-    func propose() {
-        guard let path, !busy, !wish.isEmpty else { return }
-        (busy, error, lines, change, written) = (true, nil, [], nil, false)
+    func set(_ m: Mode) {
+        mode = m
+        (wish, title, titles, written, canUngrade) = ("", name, [], false, false)
+        clear()
+        if m == .delete { preview() }
+    }
+    func clear() { (files, plan, error) = ([], nil, nil) }
+
+    private func run(_ method: String, _ params: JSON, _ done: @escaping (JSON) -> Void) {
+        guard let path, !busy else { return }
+        clear()
+        busy = true
         Task {
             do {
-                let r = try await core.call("edit", ["path": path, "text": wish])
-                if self.path == path {
-                    change = r["change"] as? JSON
-                    lines = (r["diff"] as? [JSON] ?? []).enumerated().map { Line(id: $0, kind: $1["kind"] as? String ?? "", text: $1["text"] as? String ?? "") }
-                }
+                let r = try await core.call(method, params.merging(["path": path]) { a, _ in a })
+                if self.path == path { done(r) }
             } catch { self.error = error.localizedDescription }
             busy = false
         }
     }
+    func preview() {
+        written = false
+        let (method, params): (String, JSON) = switch mode {
+        case .content: ("edit", ["text": wish])
+        case .title: ("plan_rename", ["title": title])
+        case .delete: ("plan_delete", [:])
+        }
+        run(method, params) { [weak self] r in
+            self?.plan = r["plan"] as? JSON
+            self?.files = FileDiff.list(r)
+        }
+    }
+    func suggest() {
+        run("suggest_titles", ["text": wish]) { [weak self] r in self?.titles = r["titles"] as? [String] ?? [] }
+    }
+    var ready: Bool { plan != nil && !busy }
+
     func write() {
-        guard let change else { return }
-        Task { do { _ = try await core.call("write", ["change": change]); written = true } catch { self.error = error.localizedDescription } }
+        guard let plan, let old = path, !busy else { return }
+        busy = true
+        Task {
+            do {
+                let graded = gradedPath() == old
+                let r = try await core.call("write", ["plan": plan])
+                written = true
+                if mode == .title, let to = r["path"] as? String {
+                    path = to
+                    renamed(old, to, r["id"] as? String)
+                    canUngrade = graded
+                }
+                if mode == .delete { deleted(old) }
+            } catch { self.error = error.localizedDescription }
+            busy = false
+        }
     }
     func undo() {
-        Task { do { _ = try await core.call("undo_write"); written = false } catch { self.error = error.localizedDescription } }
+        guard !busy else { return }
+        busy = true
+        Task {
+            do {
+                let r = try await core.call("undo_write")
+                if mode == .title, let to = r["path"] as? String, let from = r["from"] as? String {
+                    path = to
+                    renamed(from, to, r["id"] as? String)
+                }
+                (written, canUngrade) = (false, false)
+                clear()
+            } catch { self.error = error.localizedDescription }
+            busy = false
+        }
+    }
+}
+
+/// 在知识库里搜索笔记。
+@MainActor
+final class Notes: ObservableObject {
+    struct Hit: Identifiable { let id, line: String; var name: String { ((id as NSString).lastPathComponent as NSString).deletingPathExtension } }
+    @Published var text = ""
+    @Published var hits: [Hit] = []
+    @Published var error: String?
+    @Published var searched = false
+    private var task: Task<Void, Never>?
+    let core: Core
+    init(_ core: Core) { self.core = core }
+    /// 停下打字片刻后再搜。
+    func search(after ms: Int = 250) {
+        task?.cancel()
+        let text = text
+        task = Task {
+            try? await Task.sleep(for: .milliseconds(ms))
+            guard !Task.isCancelled else { return }
+            do {
+                let r = try await core.call("search", ["text": text])
+                guard !Task.isCancelled else { return }
+                hits = (r["hits"] as? [JSON] ?? []).map { Hit(id: $0["path"] as? String ?? "", line: $0["line"] as? String ?? "") }
+                (error, searched) = (nil, !text.isEmpty)
+            } catch { self.error = error.localizedDescription }
+        }
     }
 }
