@@ -1,0 +1,25 @@
+{
+  "name": "mindgrain",
+  "version": "0.1.0",
+  "private": true,
+  "description": "对任意 Markdown 文件夹，用脚本和 agent 辅助理解和复习",
+  "type": "module",
+  "bin": {
+    "mindgrain": "src/cli.ts"
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "test": "node --test 'test/*.test.ts'",
+    "typecheck": "tsc"
+  },
+  "dependencies": {
+    "ts-fsrs": "6.0.1",
+    "yaml": "^2.9.1"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.5",
+    "typescript": "^7.1.2"
+  }
+}
