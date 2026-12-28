@@ -9,39 +9,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private(set) lazy var capture = Capture(core)
     private(set) lazy var edit = Edit(core)
     private(set) lazy var settings = Settings(core)
+    /// 底层的刘海条，和叠在上面、只在展开时出现的面板
+    private(set) var bar: NotchPanel!
     private(set) var panel: NotchPanel!
     private var host: NotchHost!
     private var hovering: Task<Void, Never>?
     private(set) var settingsWindow: NSWindow?
     private var hotKeys: [EventHotKeyRef?] = []
-    private var opening = false
 
     func applicationDidFinishLaunching(_ n: Notification) {
-        panel = NotchPanel()
+        (bar, panel) = (NotchPanel(), NotchPanel())
         panel.onCancel = { [weak self] in self?.collapse() }
-        host = NotchHost(rootView: RootView(nav: nav, edit: edit, review: review, capture: capture) { [weak self] in
-            guard let self else { return }
-            switch $0 {
-            case .collapse: collapse()
-            case .shoot: shoot()
-            case .settings: showSettings()
-            case .quit: NSApp.terminate(nil)
-            }
-        })
-        host.hot = { [weak self] in
-            guard let self, !nav.expanded, !opening else { return nil }
-            let s = nav.visible, b = host.bounds
-            return NSRect(x: b.midX - s.width / 2, y: b.maxY - s.height, width: s.width, height: s.height)
-        }
+        host = NotchHost(rootView: view(base: true))
+        host.hot = { [weak self] in self.map { $0.hot($0.nav.home, in: $0.host.bounds) } }
         host.onHover = { [weak self] in self?.hover($0) }
-        panel.onPress = { [weak self] point in
-            guard let self, !nav.expanded else { return false }
-            if host.hot()?.contains(point) == true { show(nav.tab) }
+        bar.contentView = host
+        panel.contentView = NotchHost(rootView: view(base: false))
+        bar.onPress = { [weak self] point in
+            guard let self else { return false }
+            if hot(nav.home, in: host.bounds).contains(point) { show(nav.tab) }
             return true
         }
-        panel.contentView = host
-        place(expanded: false)
-        panel.orderFrontRegardless()
+        // 正在缩回时又点了一下，就重新展开
+        panel.onPress = { [weak self] _ in
+            guard let self, !nav.expanded else { return false }
+            show(nav.tab)
+            return true
+        }
+        placeBar()
+        bar.orderFrontRegardless()
         // 要让出屏幕时收回，例如跳到 Obsidian
         review.leave = { [weak self] in if self?.nav.pinned == false { self?.collapse() } }
         // 点别的软件就收回；只看有没有点击，不读取内容
@@ -50,7 +46,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         let center = NotificationCenter.default
         center.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { if let self { self.place(expanded: self.nav.expanded) } }
+            MainActor.assumeIsolated {
+                self?.placeBar()
+                if self?.nav.expanded == true { self?.placePanel() }
+            }
         }
         center.addObserver(forName: .NSCalendarDayChanged, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.review.newDay() }
@@ -71,20 +70,42 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillTerminate(_ n: Notification) { core.quit() }
     func applicationShouldHandleReopen(_ a: NSApplication, hasVisibleWindows: Bool) -> Bool { show(nav.tab); return false }
 
-    /// 收起时停在有刘海的屏幕；展开时出现在鼠标所在的屏幕。
-    /// 窗口大小始终不变，收起和展开只是里面的形状在动，所以不会闪；透明的地方点击会直接落到后面的软件。
-    /// 返回窗口有没有移动。
-    @discardableResult
-    private func place(expanded: Bool) -> Bool {
-        let all = NSScreen.screens
-        let home = all.first { $0.safeAreaInsets.top > 0 } ?? all.first
-        guard let s = expanded ? all.first(where: { $0.frame.contains(NSEvent.mouseLocation) }) ?? home : home else { return false }
-        nav.measure(s)
-        let size = CGSize(width: Nav.open.width + Nav.margin * 2, height: Nav.open.height + Nav.margin)
-        let frame = NSRect(x: (s.frame.midX - size.width / 2).rounded(), y: s.frame.maxY - size.height, width: size.width, height: size.height)
-        guard panel.frame != frame else { return false }
-        panel.setFrame(frame, display: true)
-        return true
+    private func view(base: Bool) -> RootView {
+        RootView(base: base, nav: nav, edit: edit, review: review, capture: capture) { [weak self] in
+            guard let self else { return }
+            switch $0 {
+            case .collapse: collapse()
+            case .shoot: shoot()
+            case .settings: showSettings()
+            case .quit: NSApp.terminate(nil)
+            }
+        }
+    }
+
+    /// 刘海条的黑色区域
+    private func hot(_ notch: CGSize, in b: NSRect) -> NSRect {
+        let s = nav.bar(notch)
+        return NSRect(x: b.midX - s.width / 2, y: b.maxY - s.height, width: s.width, height: s.height)
+    }
+
+    private var homeScreen: NSScreen? { NSScreen.screens.first { $0.safeAreaInsets.top > 0 } ?? NSScreen.screens.first }
+
+    /// 两个窗口大小始终不变，收起和展开只是里面的形状在动；透明的地方点击会直接落到后面的软件。
+    private func frame(_ s: NSScreen, _ size: CGSize) -> NSRect {
+        NSRect(x: (s.frame.midX - size.width / 2).rounded(), y: s.frame.maxY - size.height, width: size.width, height: size.height)
+    }
+    /// 刘海条停在有刘海的屏幕。
+    private func placeBar() {
+        guard let s = homeScreen else { return }
+        nav.home = Nav.measure(s)
+        bar.setFrame(frame(s, CGSize(width: nav.home.width + 180, height: nav.home.height + 40)), display: true)
+        host.track()
+    }
+    /// 面板出现在鼠标所在的屏幕。
+    private func placePanel() {
+        guard let s = NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) }) ?? homeScreen else { return }
+        nav.notch = Nav.measure(s)
+        panel.setFrame(frame(s, CGSize(width: Nav.open.width + Nav.margin * 2, height: Nav.open.height + Nav.margin)), display: true)
     }
 
     /// 稍等一下再反应，鼠标只是路过时不打扰。
@@ -92,7 +113,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         hovering?.cancel()
         hovering = Task {
             try? await Task.sleep(for: .milliseconds(on ? 50 : 90))
-            guard !Task.isCancelled, !nav.expanded, !opening, nav.hover != on else { return }
+            guard !Task.isCancelled, !nav.expanded, nav.hover != on else { return }
             if on { NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now) }
             withAnimation(on ? .spring(duration: 0.28, bounce: 0.35) : .easeOut(duration: 0.18)) { nav.hover = on }
             host.track()
@@ -104,21 +125,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if tab == .review { review.appear() }
         hovering?.cancel()
         nav.unread = false
-        let moved = !nav.expanded && !opening && place(expanded: true)
         panel.typing = true
+        if panel.isVisible {
+            panel.makeKeyAndOrderFront(nil)
+            return open()
+        }
+        // 先让面板以收起的样子叠上去，排好版再展开
+        placePanel()
+        panel.contentView?.layoutSubtreeIfNeeded()
+        panel.displayIfNeeded()
         panel.makeKeyAndOrderFront(nil)
-        guard !nav.expanded, !opening else { return }
-        guard moved else { return open() }
-        // 换了屏幕，等窗口排好版再动，才会从正中展开
-        opening = true
         Task {
-            panel.contentView?.layoutSubtreeIfNeeded()
             try? await Task.sleep(for: .milliseconds(20))
-            opening = false
             open()
         }
     }
     private func open() {
+        guard !nav.expanded else { return }
         withAnimation(.spring(duration: 0.32, bounce: 0.12)) { (nav.expanded, nav.hover) = (true, false) }
         host.track()
     }
@@ -126,40 +149,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func collapse() {
         guard nav.expanded else { return }
         panel.typing = false
-        withAnimation(.spring(duration: 0.3, bounce: 0)) { nav.expanded = false }
-        host.track()
-        Task {
-            try? await Task.sleep(for: .milliseconds(340))
-            guard !nav.expanded, !opening else { return }
-            // 点别处收回时，键盘焦点已经在别处；按 Esc 或箭头收回时才需要还回去
-            if panel.isKeyWindow { giveBackFocus() }
-            if place(expanded: false) { host.track() }
-        }
-    }
-
-    /// 只有让窗口离开一下，系统才会把键盘焦点还给原来的软件。这一瞬间用一张同样的图垫着，看不出变化。
-    private func giveBackFocus() {
-        guard let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { return panel.orderOut(nil) }
-        host.cacheDisplay(in: host.bounds, to: rep)
-        let image = NSImage(size: host.bounds.size)
-        image.addRepresentation(rep)
-        let cover = NSPanel(contentRect: panel.frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
-        cover.level = panel.level
-        cover.collectionBehavior = panel.collectionBehavior
-        cover.backgroundColor = .clear
-        cover.isOpaque = false
-        cover.hasShadow = false
-        cover.ignoresMouseEvents = true
-        cover.isReleasedWhenClosed = false
-        cover.contentView = NSImageView(image: image)
-        cover.setFrame(panel.frame, display: true)
-        cover.orderFrontRegardless()
-        Task {
-            try? await Task.sleep(for: .milliseconds(50))
-            if !nav.expanded { panel.orderOut(nil) }
-            panel.orderFrontRegardless()
-            try? await Task.sleep(for: .milliseconds(80))
-            cover.orderOut(nil)
+        // 弹簧的尾巴很长，会拖住键盘焦点；这条曲线到点就停
+        withAnimation(.timingCurve(0.25, 0.9, 0.3, 1, duration: 0.26), completionCriteria: .removed) { nav.expanded = false } completion: { [weak self] in
+            // 完全停稳后撤掉面板，键盘焦点随之还给原来的软件
+            MainActor.assumeIsolated { if let self, !self.nav.expanded, !self.panel.typing { self.panel.orderOut(nil) } }
         }
     }
 
@@ -184,10 +177,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         (nav.expanded, nav.hover) = (false, false)
         panel.typing = false
         panel.orderOut(nil)
-        place(expanded: false)
+        bar.orderOut(nil)
         Task {
             let file = await Selection.screenshot()
-            panel.orderFrontRegardless()
+            bar.orderFrontRegardless()
             host.track()
             guard let file else { return }
             show(.capture)

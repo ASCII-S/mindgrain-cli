@@ -14,28 +14,38 @@ enum Snapshot {
         setvbuf(stdout, nil, _IONBF, 0)
         let c = d.capture, r = d.review
         await wait { r.stage == .asking }
-        await save("0-收起")
+        await save("0-收起", d.bar)
         // 窗口服务器认为各点归谁：黑色区域应归我们，旁边透明处不应挡住别人
         func mine(_ dx: CGFloat, _ dy: CGFloat) -> Bool {
-            NSWindow.windowNumber(at: NSPoint(x: d.panel.frame.midX + dx, y: d.panel.frame.maxY - dy), belowWindowWithWindowNumber: 0) == d.panel.windowNumber
+            let n = NSWindow.windowNumber(at: NSPoint(x: d.bar.frame.midX + dx, y: d.bar.frame.maxY - dy), belowWindowWithWindowNumber: 0)
+            return n == d.bar.windowNumber || n == d.panel.windowNumber
         }
-        let w = d.nav.closed.width / 2
+        /// 顶部那一块画出来的像素
+        func pixels(_ w: NSWindow) -> [NSColor?] {
+            guard let v = w.contentView, let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) else { return [] }
+            v.cacheDisplay(in: v.bounds, to: rep)
+            let k = CGFloat(rep.pixelsWide) / v.bounds.width
+            return stride(from: CGFloat(-160), to: 160, by: 1).flatMap { x in stride(from: CGFloat(0), to: 50, by: 1).map { y in rep.colorAt(x: Int((v.bounds.midX + x) * k), y: Int(y * k)) } }
+        }
+        let half = d.nav.bar(d.nav.home).width / 2
         func report(_ when: String) {
-            print("\(when)：正中 \(mine(0, 15))，左翼 \(mine(20 - w, 15))，右翼 \(mine(w - 20, 15))；透明处 \(mine(0, d.nav.closed.height + 25)) \(mine(w + 30, 15)) \(mine(0, 300)) \(mine(-250, 400))，窗口 \(d.panel.frame)，焦点 \(d.panel.isKeyWindow)")
+            print("\(when)：正中 \(mine(0, 15))，左翼 \(mine(20 - half, 15))，右翼 \(mine(half - 20, 15))；透明处 \(mine(0, 65)) \(mine(half + 30, 15)) \(mine(0, 300))，面板在 \(d.panel.isVisible)，焦点 \(d.panel.isKeyWindow)")
         }
         report("收起")
         d.hover(true)
-        await save("0b-悬停")
-        // 在刘海正中按下
-        if let e = NSEvent.mouseEvent(with: .leftMouseDown, location: NSPoint(x: d.panel.frame.width / 2, y: d.panel.frame.height - 15), modifierFlags: [], timestamp: 0, windowNumber: d.panel.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) { NSApp.postEvent(e, atStart: false) }
-        try? await Task.sleep(for: .milliseconds(500))
-        print("按下正中后展开：\(d.nav.expanded)")
+        await save("0b-悬停", d.bar)
+        if let e = NSEvent.mouseEvent(with: .leftMouseDown, location: NSPoint(x: d.bar.frame.width / 2, y: d.bar.frame.height - 15), modifierFlags: [], timestamp: 0, windowNumber: d.bar.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) { NSApp.postEvent(e, atStart: false) }
+        try? await Task.sleep(for: .milliseconds(600))
         d.nav.pinned = true
         report("展开")
-        d.collapse()
-        try? await Task.sleep(for: .milliseconds(150))
-        await save("0c-收回中", after: 0)
-        try? await Task.sleep(for: .milliseconds(700))
+        // 按 Esc 收回：撤掉面板那一刻，两层应当一模一样
+        if let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: d.panel.windowNumber, context: nil, characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53) { NSApp.postEvent(e, atStart: false) }
+        let start = Date.now
+        while d.panel.isVisible && start.timeIntervalSinceNow > -3 {
+            try? await Task.sleep(for: .milliseconds(4))
+        }
+        let used = Int(-start.timeIntervalSinceNow * 1000), last = pixels(d.panel), below = pixels(d.bar)
+        print("Esc 收回用时 \(used) 毫秒，两层不同的点 \(zip(last, below).filter { $0 != $1 }.count)/\(last.count)")
         report("收回后")
         let md = String(ReviewView.markdown("一方要**修改（写入）**数据，`a**b**`，**让 `fork()` 快**。").characters)
         print("加粗：\(md)")

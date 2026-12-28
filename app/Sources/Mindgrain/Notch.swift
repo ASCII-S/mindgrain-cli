@@ -27,6 +27,8 @@ final class NotchPanel: NSPanel {
         hidesOnDeactivate = false
         isReleasedWhenClosed = false
         appearance = NSAppearance(named: .darkAqua)
+        // 系统默认的出现和消失效果会造成闪烁
+        animationBehavior = .none
     }
 }
 
@@ -67,19 +69,20 @@ final class Nav: ObservableObject {
     @Published var hover = false
     /// 收起期间 AI 答完了，还没看
     @Published var unread = false
-    /// 当前屏幕的刘海；没有刘海时宽度为 0
+    /// 面板所在屏幕、底层刘海条所在屏幕的刘海；没有刘海时宽度为 0
     @Published var notch = CGSize(width: 0, height: 24)
+    @Published var home = CGSize(width: 0, height: 24)
 
     static let wing: CGFloat = 38, open = CGSize(width: 620, height: 520), margin: CGFloat = 30
-    var closed: CGSize { CGSize(width: notch.width + Self.wing * 2 + 12, height: notch.height) }
-    /// 鼠标移上去时放大一圈
-    var hovered: CGSize { CGSize(width: closed.width + 32, height: closed.height + 12) }
-    var visible: CGSize { expanded ? Self.open : hover ? hovered : closed }
+    /// 收起时的大小；鼠标移上去时放大一圈
+    func bar(_ notch: CGSize) -> CGSize {
+        CGSize(width: notch.width + Self.wing * 2 + 12 + (hover ? 32 : 0), height: notch.height + (hover ? 12 : 0))
+    }
 
-    func measure(_ s: NSScreen) {
+    static func measure(_ s: NSScreen) -> CGSize {
         let left = s.auxiliaryTopLeftArea?.width ?? 0, right = s.auxiliaryTopRightArea?.width ?? 0
         let has = s.safeAreaInsets.top > 0 && left > 0
-        notch = CGSize(width: has ? s.frame.width - left - right : 0, height: has ? s.safeAreaInsets.top : max(24, s.frame.maxY - s.visibleFrame.maxY))
+        return CGSize(width: has ? s.frame.width - left - right : 0, height: has ? s.safeAreaInsets.top : max(24, s.frame.maxY - s.visibleFrame.maxY))
     }
 }
 
@@ -105,7 +108,10 @@ struct NotchShape: Shape {
     }
 }
 
+/// 同一个界面用在两个窗口里：底层的刘海条一直在、从不展开；面板叠在上面负责展开。
+/// 面板缩回后和底层完全重合，这时撤掉它就看不出变化。
 struct RootView: View {
+    let base: Bool
     @ObservedObject var nav: Nav
     @ObservedObject var edit: Edit
     @ObservedObject var review: Review
@@ -115,11 +121,14 @@ struct RootView: View {
 
     private var busy: Bool { review.talking || capture.asked != nil || capture.drafting || edit.busy }
 
+    private var expanded: Bool { nav.expanded && !base }
+    private var notch: CGSize { base ? nav.home : nav.notch }
+
     var body: some View {
-        let size = nav.visible
+        let size = expanded ? Nav.open : nav.bar(notch)
         VStack(spacing: 0) {
-            if nav.expanded {
-                header.frame(height: nav.notch.height)
+            if expanded {
+                header.frame(height: notch.height)
                 content.transition(.opacity)
             } else {
                 wings.frame(height: size.height)
@@ -127,10 +136,10 @@ struct RootView: View {
         }
         .frame(width: size.width, height: size.height, alignment: .top)
         .background(.black)
-        .clipShape(NotchShape(top: nav.expanded ? 12 : 6, bottom: nav.expanded ? 26 : nav.hover ? 18 : 12))
-        .shadow(color: .black.opacity(nav.expanded ? 0.45 : nav.hover ? 0.35 : 0), radius: nav.expanded ? 14 : 7, y: nav.expanded ? 6 : 3)
+        .clipShape(NotchShape(top: expanded ? 12 : 6, bottom: expanded ? 26 : nav.hover ? 18 : 12))
+        .shadow(color: .black.opacity(expanded ? 0.45 : nav.hover ? 0.35 : 0), radius: expanded ? 14 : 7, y: expanded ? 6 : 3)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .onChange(of: busy) { _, now in if !now && !nav.expanded { nav.unread = true } }
+        .onChange(of: busy) { _, now in if base && !now && !nav.expanded { nav.unread = true } }
     }
 
     private var wings: some View {
@@ -140,7 +149,7 @@ struct RootView: View {
                 else { Image(systemName: "brain").font(.system(size: 13, weight: .medium)).scaleEffect(nav.hover ? 1.2 : 1).foregroundStyle(.white.opacity(nav.hover ? 1 : 0.8)) }
             }
             .frame(width: Nav.wing)
-            Spacer(minLength: nav.notch.width)
+            Spacer(minLength: notch.width)
             Group {
                 if nav.unread { Circle().fill(.green).frame(width: 7, height: 7) }
                 else if let n = review.remaining { Text("\(n)").font(.system(size: 12, weight: .semibold, design: .rounded)).monospacedDigit().scaleEffect(nav.hover ? 1.2 : 1).foregroundStyle(.white.opacity(nav.hover ? 1 : 0.8)) }
@@ -161,7 +170,7 @@ struct RootView: View {
         HStack(spacing: 4) {
             tab("复习", .review)
             tab("提问", .capture)
-            Spacer(minLength: nav.notch.width + 16)
+            Spacer(minLength: notch.width + 16)
             icon(nav.pinned ? "pin.fill" : "pin", nav.pinned ? "取消固定" : "固定，点别处也不收回") { nav.pinned.toggle() }
             icon("gearshape", "设置") { act(.settings) }
             icon("chevron.up", "收回（Esc）") { act(.collapse) }
