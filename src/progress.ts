@@ -70,21 +70,25 @@ function save(vault: string, rows: Map<string, Row>) {
   writeAtomic(file(vault), sorted.map((r) => `${JSON.stringify(r)}\n`).join(''))
 }
 
-export function update(vault: string, rows: Map<string, Row>, row: Row) {
+/** 保存这一题的新进度；others 是一起被提前的前置知识。撤回时一并恢复。 */
+export function update(vault: string, rows: Map<string, Row>, row: Row, others: Row[] = []) {
   const before = rows.get(row.id) ?? null
-  rows.set(row.id, row)
+  const moved = others.map((o) => rows.get(o.id)!)
+  for (const r of [...others, row]) rows.set(r.id, r)
   save(vault, rows)
-  writeAtomic(undoFile(vault), JSON.stringify({ id: row.id, before, after: row }))
+  writeAtomic(undoFile(vault), JSON.stringify({ id: row.id, before, after: row, moved }))
 }
 
 /** 撤回最近一题。 */
 export function undo(vault: string, rows: Map<string, Row>): string {
   if (!fs.existsSync(undoFile(vault))) throw new Error('没有可以撤回的评判')
-  const { id, before, after } = JSON.parse(fs.readFileSync(undoFile(vault), 'utf8')) as { id: string; before: Row | null; after: Row }
+  const { id, before, after, moved = [] } = JSON.parse(fs.readFileSync(undoFile(vault), 'utf8')) as { id: string; before: Row | null; after: Row; moved?: Row[] }
   const now = rows.get(id)
   if (!now || now.last !== after.last || now.reps !== after.reps) throw new Error('这一题的进度之后又变过，不能撤回')
   if (before) rows.set(id, before)
   else rows.delete(id)
+  // 之后又答过的前置不动
+  for (const m of moved) if (rows.get(m.id)?.reps === m.reps) rows.set(m.id, { ...rows.get(m.id)!, due: m.due })
   save(vault, rows)
   fs.rmSync(undoFile(vault))
   return id

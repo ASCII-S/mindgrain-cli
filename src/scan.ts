@@ -12,6 +12,8 @@ export type Item = {
   answer?: string
   from: 'metadata' | 'card'
   hash: string
+  /** 直接前置知识所在的文档 */
+  prereqs: string[]
 }
 export type Problem = { path: string; message: string }
 export type Scan = { files: number; items: Item[]; missing: string[]; skipped: number; stale: string[]; problems: Problem[] }
@@ -56,13 +58,31 @@ export function readReview(meta: Meta): Qa[] | null {
   })
 }
 
+/** 元数据 prerequisites 里写的名字，去掉 [[ ]]、别名和小节。 */
+export function prereqNames(meta: Meta): string[] {
+  const raw = meta.prerequisites
+  if (raw === undefined || raw === null) return []
+  if (!Array.isArray(raw) || !raw.every((x) => typeof x === 'string')) throw new Error('prerequisites 应为链接列表，例如 ["[[某张卡片]]"]')
+  return raw.map((x: string) => x.trim().replace(/^\[\[|\]\]$/g, '').split(/[|#]/)[0]!.trim()).filter(Boolean)
+}
+
+/** 按 Obsidian 的方式把链接名对应到文档：先看完整路径，再看文件名。 */
+export function linkResolver(paths: string[]): (name: string) => string | undefined {
+  const key = (p: string) => p.normalize('NFC').replace(/\.md$/, '').toLowerCase()
+  const full = new Map(paths.map((p) => [key(p), p]))
+  const base = new Map([...paths].reverse().map((p) => [key(p).split('/').at(-1)!, p]))
+  return (name) => full.get(key(name)) ?? base.get(key(name))
+}
+
 export function scan(vault: string, config: Config): Scan {
   const out: Scan = { files: 0, items: [], missing: [], skipped: 0, stale: [], problems: [] }
   const seen = new Map<string, string>()
   for (const f of [...config.include, ...config.exclude.filter((x) => norm(x).includes('/'))]) {
     if (!fs.existsSync(path.join(vault, f))) out.problems.push({ path: f, message: '配置里的文件夹不存在' })
   }
-  for (const { rel, abs } of listMarkdown(vault)) {
+  const files = listMarkdown(vault)
+  const resolve = linkResolver(files.map((f) => f.rel))
+  for (const { rel, abs } of files) {
     if (!config.include.some((f) => inFolder(rel, f)) || config.exclude.some((f) => excluded(rel, f))) continue
     if (AGENT_FILES.has(path.basename(rel))) continue
     out.files++
@@ -70,11 +90,18 @@ export function scan(vault: string, config: Config): Scan {
     const doc = parseDoc(fs.readFileSync(abs, 'utf8'))
     if (doc.error) { problem(`元数据有语法错误：${doc.error}`); continue }
     const hash = fingerprint(doc.body)
-    const add = (item: Omit<Item, 'path' | 'hash'>) => {
+    let prereqs: string[] = []
+    try {
+      const names = prereqNames(doc.meta)
+      const lost = names.filter((n) => !resolve(n))
+      if (lost.length) problem(`前置知识的文档不存在：${lost.join('、')}`)
+      prereqs = [...new Set(names.flatMap((n) => resolve(n) ?? []))].filter((p) => p !== rel)
+    } catch (e) { problem((e as Error).message) }
+    const add = (item: Omit<Item, 'path' | 'hash' | 'prereqs'>) => {
       const first = seen.get(item.id)
       if (first) return problem(`问题 ID ${item.id} 与 ${first} 重复`)
       seen.set(item.id, rel)
-      out.items.push({ ...item, path: rel, hash })
+      out.items.push({ ...item, path: rel, hash, prereqs })
     }
     let review: Qa[] | null
     try { review = readReview(doc.meta) } catch (e) { problem((e as Error).message); continue }

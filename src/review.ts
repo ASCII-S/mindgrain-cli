@@ -1,5 +1,6 @@
 import { createEmptyCard, fsrs, Rating, State, type Card, type Grade as FsrsGrade } from 'ts-fsrs'
 import type { Config } from './config.ts'
+import { graph, waitsFor } from './prereq.ts'
 import type { Row } from './progress.ts'
 import { inFolder, type Item } from './scan.ts'
 
@@ -41,6 +42,12 @@ export function grade(config: Config, item: Item, row: Row | undefined, g: Grade
   }
 }
 
+/** 前置忘了：提前到明天再考，其他不变。 */
+export const pullForward = (row: Row, today: string): Row => {
+  const tomorrow = dayOf(new Date(+at(today) + 864e5))
+  return row.due > tomorrow ? { ...row, due: tomorrow } : row
+}
+
 export type Pick = { item: Item; kind: 'due' | 'weak' | 'new' }
 export type Queue = { list: Pick[]; done: number }
 
@@ -51,11 +58,15 @@ export type Queue = { list: Pick[]; done: number }
 export function queue(config: Config, items: Item[], rows: Map<string, Row>, today: string, opts: { folder?: string; more?: boolean } = {}): Queue {
   const f = scheduler(config)
   const forget = new Map<string, number>()
+  const g = graph(items)
+  const inScope = (p: string) => inFolder(p, opts.folder ?? '.')
+  // 只复习某个文件夹时，文件夹外没学过的前置也要先学
+  const needed = new Set([...g.docs.keys()].filter(inScope).flatMap((d) => [...g.upstream(d).keys()]))
   const due: Pick[] = [], weak: Pick[] = [], fresh: Pick[] = []
   for (const item of items) {
-    if (!inFolder(item.path, opts.folder ?? '.')) continue
     const row = rows.get(item.id)
-    if (!row) fresh.push({ item, kind: 'new' })
+    if (!inScope(item.path) && (row || !needed.has(item.path))) continue
+    if (!row) { if (!waitsFor(g, rows, item.path).length) fresh.push({ item, kind: 'new' }) }
     else if (row.last >= today || row.early === today) continue
     else {
       forget.set(item.id, 1 - f.retrievability(toCard(row), at(today)))

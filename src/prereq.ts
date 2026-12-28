@@ -1,0 +1,85 @@
+import fs from 'node:fs'
+import path from 'node:path'
+import type { Config } from './config.ts'
+import { insideVault, writeAtomic } from './files.ts'
+import { parseDoc, withMeta } from './markdown.ts'
+import type { Row } from './progress.ts'
+import { linkResolver, listMarkdown, prereqNames, scan, type Item } from './scan.ts'
+
+/** 文档之间的前置关系。只存直接前置，更远的前置和后置都由这里推出来。 */
+export function graph(items: Item[]) {
+  const docs = new Map<string, Item[]>()
+  for (const i of items) docs.set(i.path, [...(docs.get(i.path) ?? []), i])
+  const direct = (doc: string) => docs.get(doc)?.[0]?.prereqs ?? []
+  /** 全部前置，由近到远，带层数。 */
+  const upstream = (doc: string) => {
+    const depth = new Map<string, number>()
+    for (let level = [doc], n = 1; level.length; n++) {
+      level = [...new Set(level.flatMap(direct))].filter((p) => p !== doc && !depth.has(p))
+      for (const p of level) depth.set(p, n)
+    }
+    return depth
+  }
+  const dependents = (doc: string) => [...docs.keys()].filter((d) => direct(d).includes(doc))
+  /** from 是否（间接）依赖 to */
+  const reaches = (from: string, to: string) => {
+    const seen = new Set<string>()
+    const stack = [...direct(from)]
+    while (stack.length) {
+      const d = stack.pop()!
+      if (d === to) return true
+      if (!seen.has(d)) { seen.add(d); stack.push(...direct(d)) }
+    }
+    return false
+  }
+  return { docs, direct, upstream, dependents, reaches }
+}
+export type Graph = ReturnType<typeof graph>
+
+/** 前置还没学会：没学过，或最近一次没答上来。不能复习的文档不算，否则会一直卡住。 */
+export const notReady = (g: Graph, rows: Map<string, Row>, doc: string) =>
+  (g.docs.get(doc) ?? []).some((i) => { const r = rows.get(i.id); return !r || r.grade === 'wrong' })
+
+/** 新问题要等前置学会才出。互相依赖的不互相等。 */
+export const waitsFor = (g: Graph, rows: Map<string, Row>, doc: string) =>
+  g.direct(doc).filter((p) => notReady(g, rows, p) && !g.reaches(p, doc))
+
+export function docState(g: Graph, rows: Map<string, Row>, doc: string): string {
+  const items = g.docs.get(doc)
+  if (!items) return '不能复习'
+  const list = items.map((i) => rows.get(i.id))
+  if (list.every((r) => r?.mastered)) return '已掌握'
+  return list.some(Boolean) ? '学习中' : '未开始'
+}
+
+export function setPrereqs(vault: string, config: Config, file: string, others: string[], remove = false): string[] {
+  if (!others.length) throw new Error('请写明前置知识的文档')
+  const { root, abs, rel } = insideVault(vault, file)
+  const paths = listMarkdown(root).map((f) => f.rel)
+  const resolve = linkResolver(paths)
+  const text = fs.readFileSync(abs, 'utf8')
+  const current = prereqNames(parseDoc(text).meta).map((name) => ({ name, path: resolve(name) }))
+  const targets = others.map((o) => {
+    const p = resolve(o.replace(/^\[\[|\]\]$/g, '').replace(/^\.\//, ''))
+    if (!p && !remove) throw new Error(`没有这个文档：${o}`)
+    return p ?? o
+  })
+  let next = current
+  if (remove) next = current.filter((c) => !targets.includes(c.path ?? c.name))
+  else {
+    const g = graph(scan(root, config).items)
+    if (!g.docs.has(rel)) throw new Error(`${rel} 还不能复习，先把它写成卡片或给它出题`)
+    for (const p of targets) {
+      if (p === rel) throw new Error('不能把自己设为前置')
+      if (!g.docs.has(p)) throw new Error(`${p} 还不是独立的知识点，先把它写成卡片或给它出题`)
+      if (g.reaches(p, rel)) throw new Error(`会形成循环：${p} 本身就依赖 ${rel}。可能需要拆出一张更基础的卡片`)
+      if (!next.some((c) => c.path === p)) {
+        const base = path.posix.basename(p, '.md')
+        next = [...next, { name: resolve(base) === p ? base : p.replace(/\.md$/, ''), path: p }]
+      }
+    }
+  }
+  const names = next.map((c) => `[[${c.name}]]`)
+  writeAtomic(abs, withMeta(text, { prerequisites: names.length ? names : undefined }))
+  return names
+}

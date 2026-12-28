@@ -3,6 +3,7 @@ import path from 'node:path'
 import type { Config } from './config.ts'
 import { insideVault } from './files.ts'
 import { parseDoc } from './markdown.ts'
+import { graph } from './prereq.ts'
 import { listMarkdown, scan } from './scan.ts'
 
 const noCode = (s: string) => s.replace(/^ {0,3}(`{3,}|~{3,})[\s\S]*?^ {0,3}\1[`~]*[ \t]*$/gm, '').replace(/`[^`\n]*`/g, '')
@@ -26,12 +27,17 @@ export function check(vault: string, config: Config, files: string[]) {
     const k = key(l).split('/').at(-1)!
     linked.set(k, [...(linked.get(k) ?? []), rel])
   }
-  const items = scan(root, config).items
+  const { items, problems: found } = scan(root, config)
+  const g = graph(items)
   return files.map((file) => {
     const { abs, rel } = insideVault(root, file)
     const doc = parseDoc(fs.readFileSync(abs, 'utf8'))
     const problems: string[] = []
     if (doc.error) problems.push(`元数据有语法错误：${doc.error}`)
+    problems.push(...found.filter((p) => p.path === rel && p.message.includes('前置') || p.path === rel && p.message.startsWith('prerequisites')).map((p) => p.message))
+    const weak = g.direct(rel).filter((p) => !g.docs.has(p))
+    if (weak.length) problems.push(`前置还不是独立的知识点：${weak.join('、')}`)
+    if (g.reaches(rel, rel)) problems.push('前置关系形成了循环，可能需要拆出一张更基础的卡片')
     const name = key(path.basename(rel))
     const twins = md.filter((m) => m.rel !== rel && key(path.basename(m.rel)) === name).map((m) => m.rel)
     if (twins.length) problems.push(`与其他文档重名：${twins.join('、')}`)

@@ -10,7 +10,7 @@ import { daysBetween, grade, queue, resolveFolder, type Grade } from '../src/rev
 import type { Item } from '../src/scan.ts'
 import { addQuestion } from '../src/questions.ts'
 
-const item = (id: string, p = `A/${id}.md`): Item => ({ id, path: p, question: id, from: 'card', hash: id })
+const item = (id: string, p = `A/${id}.md`): Item => ({ id, path: p, question: id, from: 'card', hash: id, prereqs: [] })
 const plus = (day: string, n: number) => new Date(Date.parse(`${day}T00:00:00Z`) + n * 864e5).toISOString().slice(0, 10)
 const START = '2027-01-01'
 

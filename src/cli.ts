@@ -5,13 +5,14 @@ import { parseArgs } from 'node:util'
 import { stringify } from 'yaml'
 import { CONFIG_PATH, findVault, parseConfig } from './config.ts'
 import { check } from './check.ts'
-import { writeAtomic } from './files.ts'
+import { insideVault, writeAtomic } from './files.ts'
 import { draftConfig } from './init.ts'
 import * as learn from './learn.ts'
+import { docState, graph, notReady, setPrereqs } from './prereq.ts'
 import { loadProgress, relink, undo, update, type Row } from './progress.ts'
 import { setQa } from './qa.ts'
 import { capture, pending, saveQuestions } from './questions.ts'
-import { count, daysBetween, grade, GRADES, HARD_LAPSES, localToday, queue, resolveFolder, reviewedOn, type Grade } from './review.ts'
+import { count, daysBetween, grade, GRADES, HARD_LAPSES, localToday, pullForward, queue, resolveFolder, reviewedOn, type Grade } from './review.ts'
 import { inFolder, scan } from './scan.ts'
 import { search } from './search.ts'
 
@@ -20,6 +21,7 @@ const HELP = `mindgrain：复习 Markdown 知识库
 复习（只写 .mindgrain/，不改文档）：
   next                        取下一题：问题和文档路径
   record <ID> <评判>          记录 right、partial 或 wrong，并返回下一题
+                              答错是因为前置忘了时，加 --forgot 前置文档，把它提前到明天
   undo                        撤回最近一题的评判
   stats                       查看总进度
   today                       列出今天复习过的题
@@ -34,10 +36,13 @@ const HELP = `mindgrain：复习 Markdown 知识库
   questions save              把暂存的新问题写进文档的“待解问题”，并清空暂存
   learn start <文件>          开始读一份资料，从标准输入读要学会的问题 ["…"]
   learn list                  列出没读完的资料
-  learn add <文件> <问题>     中途加一个问题
+  learn add <文件> <问题> [--for 序号]
+                              中途加一个问题；--for 表示它是第几个问题的前置
   learn mark <文件> <序号> <状态> [--card 文档]
                               状态为 explained、saved 或 dropped；全部处理完自动删除记录
   learn clear <文件> [--keep] 不读了，删除记录；--keep 把没学完的转为待解问题
+  prereq list <文件>          查看前置（含更远的）和后置
+  prereq add <文件> <前置…>   把独立的知识点记为直接前置；remove 为去掉
   check <文件…>               检查重名、断链、脚注和能否复习
   qa set <文件>               从标准输入读 JSON 问答，写入文档头部
 
@@ -56,7 +61,8 @@ function main() {
     options: {
       vault: { type: 'string' }, config: { type: 'string' }, folder: { type: 'string' },
       write: { type: 'boolean' }, more: { type: 'boolean' }, from: { type: 'string' },
-      card: { type: 'string' }, keep: { type: 'boolean' }, json: { type: 'boolean' }, missing: { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
+      card: { type: 'string' }, keep: { type: 'boolean' },
+      for: { type: 'string' }, forgot: { type: 'string', multiple: true }, json: { type: 'boolean' }, missing: { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
     },
   })
   if (o.help || !cmd) return console.log(HELP)
@@ -90,7 +96,7 @@ function main() {
   throw new Error(`不认识的命令。\n\n${HELP}`)
 }
 
-type Options = { folder?: string; more?: boolean; from?: string; card?: string; keep?: boolean }
+type Options = { folder?: string; more?: boolean; from?: string; card?: string; keep?: boolean; for?: string; forgot?: string[] }
 type Command = (vault: string, configText: string, args: string[], o: Options) => unknown
 
 function open(vault: string, configText: string) {
@@ -99,6 +105,8 @@ function open(vault: string, configText: string) {
   const { rows, lost } = loadProgress(vault, items)
   // MINDGRAIN_TODAY 只供测试
   const today = process.env.MINDGRAIN_TODAY ?? localToday()
+  const g = graph(items)
+  const states = (docs: Iterable<string>) => [...docs].map((d) => ({ path: d, state: docState(g, rows, d), ...(notReady(g, rows, d) && { needs_study: true }) }))
   const find = (id = '') => items.find((i) => i.id === id) ?? fail(`没有这个问题：${id}`)
   const next = (o: Options) => {
     if (!items.length) return { no_questions: true, documents_without_questions: missing.length }
@@ -113,10 +121,11 @@ function open(vault: string, configText: string) {
     return {
       id, question, path: p, kind: first.kind,
       ...(!o.more && { position: `${done + 1}/${done + list.length}` }),
+      ...(first.item.prereqs.length && { prerequisites: states(first.item.prereqs) }),
       ...(stale.includes(p) && { note: '原文改过，问答可能过时' }),
     }
   }
-  return { config, items, rows, lost, today, find, next }
+  return { config, items, rows, lost, today, g, states, find, next }
 }
 const fail = (msg: string): never => { throw new Error(msg) }
 const gap = (r?: Row) => (r ? daysBetween(r.last, r.due) : null)
@@ -130,11 +139,19 @@ const REVIEW: Record<string, Command> = {
     const item = s.find(id)
     const before = s.rows.get(item.id)
     const row = grade(s.config, item, before, g as Grade, s.today)
-    update(vault, s.rows, row)
+    const forgot = (o.forgot ?? []).flatMap((f) => {
+      const doc = f.normalize('NFC').replace(/^\.\//, '')
+      if (!s.g.upstream(item.path).has(doc)) fail(`${f} 不是这一题的前置；确认是的话先用 prereq add 记下`)
+      return s.g.docs.get(doc) ?? []
+    })
+    if (forgot.length && g !== 'wrong') fail('--forgot 只在答错时使用')
+    const moved = forgot.flatMap((i) => s.rows.get(i.id) ?? []).map((r) => pullForward(r, s.today))
+    update(vault, s.rows, row, moved)
     return {
       recorded: g, next_due: row.due, interval_days: { before: gap(before), after: gap(row) },
       ...(row.mastered && !before?.mastered && { newly_mastered: true }),
       ...(g === 'wrong' && row.lapses >= HARD_LAPSES && { hint: `已经答错 ${row.lapses} 次，建议重讲，或拆成更小的问题` }),
+      ...(moved.length && { pulled_forward: moved.map((r) => ({ path: r.path, next_due: r.due })) }),
       next: s.next(o),
     }
   },
@@ -190,13 +207,25 @@ const CONTENT: Record<string, Command> = {
     if (action !== 'set' || !file) fail('用法：qa set <文件>')
     return { ok: true, review: setQa(vault, parseConfig(text), file, stdin()) }
   },
+  prereq(vault, text, [action, file = '', ...others]) {
+    if (action === 'add' || action === 'remove') return { file, prerequisites: setPrereqs(vault, parseConfig(text), file, others, action === 'remove') }
+    if (action !== 'list' || !file) fail('用法：prereq list <文件>，或 prereq add|remove <文件> <前置…>')
+    const s = open(vault, text)
+    const { rel } = insideVault(vault, file)
+    const up = s.g.upstream(rel)
+    return {
+      file: rel, state: docState(s.g, s.rows, rel),
+      prerequisites: s.states(up.keys()).map((p) => ({ ...p, depth: up.get(p.path) })),
+      dependents: s.states(s.g.dependents(rel)),
+    }
+  },
   check: (vault, text, files) => check(vault, parseConfig(text), files),
   learn(vault, text, [action, file = '', ...args], o) {
     const today = process.env.MINDGRAIN_TODAY ?? localToday()
     if (action === 'list') return learn.list(vault, today)
     if (!file) fail('请写明是哪份资料')
     if (action === 'start') return learn.start(vault, file, stdin(), today)
-    if (action === 'add') return learn.add(vault, file, args.join(' '), today)
+    if (action === 'add') return learn.add(vault, file, args.join(' '), today, o.for === undefined ? undefined : Number(o.for), parseConfig(text).prereq_depth)
     if (action === 'mark') return learn.mark(vault, parseConfig(text), file, Number(args[0]), args[1] ?? '', today, o.card)
     if (action === 'clear') return learn.clear(vault, file, today, o.keep)
     return fail('learn 后面应为 start、list、add、mark 或 clear')

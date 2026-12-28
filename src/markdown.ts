@@ -58,8 +58,8 @@ export function headings(body: string): Heading[] {
   return found
 }
 
-/** 写入问答，只动 review 和 review_hash 两个字段；其他元数据和正文保持原样。 */
-export function withReview(text: string, review: Qa[]): string {
+/** 写入若干元数据字段，值为 undefined 时删除；其他元数据和正文保持原样。 */
+export function withMeta(text: string, set: Meta): string {
   const doc = parseDoc(text)
   if (doc.error) throw new Error(`元数据有语法错误，未写入：${doc.error}`)
   const eol = /\r\n/.test(text) ? '\r\n' : '\n'
@@ -68,24 +68,30 @@ export function withReview(text: string, review: Qa[]): string {
   if (isMap(root)) {
     if (root.flow) throw new Error('元数据写成了 {…} 的单行形式，未写入')
     for (const pair of [...root.items].reverse()) {
-      if (!isScalar(pair.key) || !['review', 'review_hash'].includes(String(pair.key.value))) continue
+      if (!isScalar(pair.key) || !(String(pair.key.value) in set)) continue
       const start = pair.key.range![0]
       const stop = isNode(pair.value) && pair.value.range ? pair.value.range[1] : pair.key.range![1]
       const newline = front[stop - 1] === '\n' ? stop - 1 : front.indexOf('\n', stop)
       front = front.slice(0, start) + (newline < 0 ? '' : front.slice(newline + 1))
     }
   }
+  const values = Object.fromEntries(Object.entries(set).filter(([, v]) => v !== undefined))
   if (front && !front.endsWith('\n')) front += eol
-  front += stringify({ review, review_hash: fingerprint(doc.body) }, { lineWidth: 0 }).replace(/\n/g, eol)
+  if (Object.keys(values).length) front += stringify(values, { lineWidth: 0 }).replace(/\n/g, eol)
 
   const bom = doc.front === null && text.startsWith('\uFEFF') ? '\uFEFF' : ''
   const body = bom ? doc.body.slice(1) : doc.body
   const result = (doc.front === null ? `${bom}---${eol}` : doc.open) + front + (doc.front === null ? `---${eol}` : doc.close) + body
 
   const after = parseDoc(result)
-  const others = ({ review: _r, review_hash: _h, ...rest }: Meta) => rest
-  if (after.error || after.body !== body || !isDeepStrictEqual(others(after.meta), others(doc.meta)) || !isDeepStrictEqual(after.meta.review, review)) {
+  const others = (m: Meta) => Object.fromEntries(Object.entries(m).filter(([k]) => !(k in set)))
+  const written = Object.fromEntries(Object.entries(after.meta).filter(([k]) => k in set))
+  if (after.error || after.body !== body || !isDeepStrictEqual(others(after.meta), others(doc.meta)) || !isDeepStrictEqual(written, values)) {
     throw new Error('写入后核对不一致，已放弃，文件没有改动')
   }
   return result
+}
+
+export function withReview(text: string, review: Qa[]): string {
+  return withMeta(text, { review, review_hash: fingerprint(parseDoc(text).body) })
 }
