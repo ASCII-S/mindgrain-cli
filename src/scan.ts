@@ -62,8 +62,16 @@ export function readReview(meta: Meta): Qa[] | null {
 export function prereqNames(meta: Meta): string[] {
   const raw = meta.prerequisites
   if (raw === undefined || raw === null) return []
-  if (!Array.isArray(raw) || !raw.every((x) => typeof x === 'string')) throw new Error('prerequisites 应为链接列表，例如 ["[[某张卡片]]"]')
-  return raw.map((x: string) => x.trim().replace(/^\[\[|\]\]$/g, '').split(/[|#]/)[0]!.trim()).filter(Boolean)
+  const bad = () => new Error('prerequisites 应为链接列表，例如 ["[[某张卡片]]"]')
+  // 手写时常漏掉引号，YAML 会把 [[卡片]] 读成嵌套列表；含逗号的会被拆开，无法还原，只能报错
+  const text = (x: unknown): string => {
+    if (typeof x === 'string') return x
+    if (Array.isArray(x) && x.length === 1) return text(x[0])
+    throw bad()
+  }
+  return (Array.isArray(raw) ? raw : [raw]).map(text)
+    .flatMap((x) => [...x.matchAll(/\[\[(.+?)\]\]/g)].map((m) => m[1]!).concat(x.includes('[[') ? [] : x))
+    .map((x) => x.split(/[|#]/)[0]!.trim()).filter(Boolean)
 }
 
 /** 按 Obsidian 的方式把链接名对应到文档：先看完整路径，再看文件名。 */

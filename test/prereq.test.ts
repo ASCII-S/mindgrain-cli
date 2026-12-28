@@ -118,3 +118,18 @@ test('读资料时可以一直往前追，弄懂后回到原来的问题，并�
   const two = mark(2, 'K/二.md')
   assert.deepEqual([two.next!.q, two.suggest_prerequisites], ['一', { file: 'K/二.md', prerequisites: ['K/中.md'] }])
 })
+
+test('前置的各种手写格式都能读，写入时统一', async () => {
+  const { prereqNames } = await import('../src/scan.ts')
+  const { parseDoc, withMeta } = await import('../src/markdown.ts')
+  const read = (yaml: string) => prereqNames(parseDoc(`---\ndoc: card\n${yaml}\n---\n正文\n`).meta)
+  for (const y of ['prerequisites:', 'prerequisites: # 说明', 'prerequisites: []']) assert.deepEqual(read(y), [])
+  for (const y of ['prerequisites: [[甲]]', 'prerequisites: "[[甲]]"', 'prerequisites: 甲', 'prerequisites:\n  - [[甲]]', 'prerequisites:\n  - "[[甲|别名]]"', 'prerequisites: ["[[甲#小节]]"]']) assert.deepEqual(read(y), ['甲'], y)
+  assert.deepEqual(read('prerequisites: "[[甲]], [[乙]]"'), ['甲', '乙'])
+  assert.throws(() => read('prerequisites: [[甲, 乙]]'), /链接列表/)
+  assert.throws(() => read('prerequisites: 3'), /链接列表/)
+  for (const y of ['prerequisites:', 'prerequisites:   # 说明', 'prerequisites: [[甲]]']) {
+    assert.equal(withMeta(`---\ndoc: card\n${y}\nmastery:\n---\n正文\n`, { prerequisites: ['[[甲]]'] }),
+      '---\ndoc: card\nmastery:\nprerequisites:\n  - "[[甲]]"\n---\n正文\n')
+  }
+})
