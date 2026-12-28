@@ -20,14 +20,23 @@ enum Snapshot {
             NSWindow.windowNumber(at: NSPoint(x: d.panel.frame.midX + dx, y: d.panel.frame.maxY - dy), belowWindowWithWindowNumber: 0) == d.panel.windowNumber
         }
         let w = d.nav.closed.width / 2
-        print("收起：正中 \(mine(0, 15))，左翼 \(mine(20 - w, 15))，右翼 \(mine(w - 20, 15))，下方透明处 \(mine(0, d.nav.closed.height + 12))，侧面透明处 \(mine(w + 16, 15))")
+        func report(_ when: String) {
+            print("\(when)：正中 \(mine(0, 15))，左翼 \(mine(20 - w, 15))，右翼 \(mine(w - 20, 15))；透明处 \(mine(0, d.nav.closed.height + 25)) \(mine(w + 30, 15)) \(mine(0, 300)) \(mine(-250, 400))，窗口 \(d.panel.frame)，焦点 \(d.panel.isKeyWindow)")
+        }
+        report("收起")
         d.hover(true)
         await save("0b-悬停")
-        print("悬停：提示行 \(mine(0, d.nav.closed.height + 12))")
         // 在刘海正中按下
         if let e = NSEvent.mouseEvent(with: .leftMouseDown, location: NSPoint(x: d.panel.frame.width / 2, y: d.panel.frame.height - 15), modifierFlags: [], timestamp: 0, windowNumber: d.panel.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) { NSApp.postEvent(e, atStart: false) }
         try? await Task.sleep(for: .milliseconds(500))
         print("按下正中后展开：\(d.nav.expanded)")
+        d.nav.pinned = true
+        report("展开")
+        d.collapse()
+        try? await Task.sleep(for: .milliseconds(150))
+        await save("0c-收回中", after: 0)
+        try? await Task.sleep(for: .milliseconds(700))
+        report("收回后")
         let md = String(ReviewView.markdown("一方要**修改（写入）**数据，`a**b**`，**让 `fork()` 快**。").characters)
         print("加粗：\(md)")
         d.showSettings()

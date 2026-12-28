@@ -5,11 +5,13 @@ import SwiftUI
 final class NotchPanel: NSPanel {
     var onCancel: () -> Void = {}
     /// 收起时整块都是按钮，按下就触发；返回 false 表示交给界面自己处理。
-    var onPress: () -> Bool = { false }
-    override var canBecomeKey: Bool { true }
+    var onPress: (NSPoint) -> Bool = { _ in false }
+    /// 只有展开时才接收键盘输入
+    var typing = false
+    override var canBecomeKey: Bool { typing }
     override func cancelOperation(_ sender: Any?) { onCancel() }
     override func sendEvent(_ e: NSEvent) {
-        if e.type == .leftMouseDown, onPress() { return }
+        if e.type == .leftMouseDown, onPress(e.locationInWindow) { return }
         super.sendEvent(e)
     }
     /// 默认会被挤到菜单栏下面。
@@ -69,10 +71,9 @@ final class Nav: ObservableObject {
     @Published var notch = CGSize(width: 0, height: 24)
 
     static let wing: CGFloat = 38, open = CGSize(width: 620, height: 520), margin: CGFloat = 30
-    static let hint: CGFloat = 30
     var closed: CGSize { CGSize(width: notch.width + Self.wing * 2 + 12, height: notch.height) }
-    /// 鼠标移上去时：两边变宽，下面多出一行提示
-    var hovered: CGSize { CGSize(width: max(closed.width, 200) + 28, height: closed.height + Self.hint) }
+    /// 鼠标移上去时放大一圈
+    var hovered: CGSize { CGSize(width: closed.width + 32, height: closed.height + 12) }
     var visible: CGSize { expanded ? Self.open : hover ? hovered : closed }
 
     func measure(_ s: NSScreen) {
@@ -121,11 +122,7 @@ struct RootView: View {
                 header.frame(height: nav.notch.height)
                 content.transition(.opacity)
             } else {
-                wings.frame(height: nav.closed.height)
-                if nav.hover {
-                    Text(hint).font(.system(size: 12, weight: .medium)).foregroundStyle(.white).lineLimit(1)
-                        .frame(height: Nav.hint - 6).transition(.opacity.combined(with: .move(edge: .top)))
-                }
+                wings.frame(height: size.height)
             }
         }
         .frame(width: size.width, height: size.height, alignment: .top)
@@ -136,25 +133,17 @@ struct RootView: View {
         .onChange(of: busy) { _, now in if !now && !nav.expanded { nav.unread = true } }
     }
 
-    private var hint: String {
-        if busy { return "AI 正在想，点击查看" }
-        if nav.unread { return "AI 答完了，点击查看" }
-        if nav.tab == .capture { return "点击继续提问" }
-        if let n = review.remaining, n > 0 { return "点击复习，今天还剩 \(n) 题" }
-        return "点击展开"
-    }
-
     private var wings: some View {
         HStack(spacing: 0) {
             Group {
                 if busy { ProgressView().controlSize(.small).scaleEffect(0.8) }
-                else { Image(systemName: "brain").font(.system(size: 13, weight: .medium)).foregroundStyle(.white.opacity(nav.hover ? 1 : 0.8)) }
+                else { Image(systemName: "brain").font(.system(size: 13, weight: .medium)).scaleEffect(nav.hover ? 1.2 : 1).foregroundStyle(.white.opacity(nav.hover ? 1 : 0.8)) }
             }
             .frame(width: Nav.wing)
             Spacer(minLength: nav.notch.width)
             Group {
                 if nav.unread { Circle().fill(.green).frame(width: 7, height: 7) }
-                else if let n = review.remaining { Text("\(n)").font(.system(size: 12, weight: .semibold, design: .rounded)).monospacedDigit().foregroundStyle(.white.opacity(nav.hover ? 1 : 0.8)) }
+                else if let n = review.remaining { Text("\(n)").font(.system(size: 12, weight: .semibold, design: .rounded)).monospacedDigit().scaleEffect(nav.hover ? 1.2 : 1).foregroundStyle(.white.opacity(nav.hover ? 1 : 0.8)) }
                 else if review.stage == .finished { Image(systemName: "checkmark").font(.system(size: 11, weight: .semibold)).foregroundStyle(.white.opacity(0.45)) }
             }
             .frame(width: Nav.wing)

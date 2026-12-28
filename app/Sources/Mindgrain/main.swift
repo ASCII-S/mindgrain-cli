@@ -34,9 +34,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return NSRect(x: b.midX - s.width / 2, y: b.maxY - s.height, width: s.width, height: s.height)
         }
         host.onHover = { [weak self] in self?.hover($0) }
-        panel.onPress = { [weak self] in
+        panel.onPress = { [weak self] point in
             guard let self, !nav.expanded else { return false }
-            if !opening { show(nav.tab) }
+            if host.hot()?.contains(point) == true { show(nav.tab) }
             return true
         }
         panel.contentView = host
@@ -72,14 +72,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldHandleReopen(_ a: NSApplication, hasVisibleWindows: Bool) -> Bool { show(nav.tab); return false }
 
     /// 收起时停在有刘海的屏幕；展开时出现在鼠标所在的屏幕。
-    private func place(expanded: Bool) {
+    /// 窗口大小始终不变，收起和展开只是里面的形状在动，所以不会闪；透明的地方点击会直接落到后面的软件。
+    /// 返回窗口有没有移动。
+    @discardableResult
+    private func place(expanded: Bool) -> Bool {
         let all = NSScreen.screens
         let home = all.first { $0.safeAreaInsets.top > 0 } ?? all.first
-        guard let s = expanded ? all.first(where: { $0.frame.contains(NSEvent.mouseLocation) }) ?? home : home else { return }
+        guard let s = expanded ? all.first(where: { $0.frame.contains(NSEvent.mouseLocation) }) ?? home : home else { return false }
         nav.measure(s)
-        let size = expanded ? CGSize(width: Nav.open.width + Nav.margin * 2, height: Nav.open.height + Nav.margin)
-            : CGSize(width: nav.hovered.width + 24, height: nav.hovered.height + 14)
-        panel.setFrame(NSRect(x: s.frame.midX - size.width / 2, y: s.frame.maxY - size.height, width: size.width, height: size.height), display: true)
+        let size = CGSize(width: Nav.open.width + Nav.margin * 2, height: Nav.open.height + Nav.margin)
+        let frame = NSRect(x: (s.frame.midX - size.width / 2).rounded(), y: s.frame.maxY - size.height, width: size.width, height: size.height)
+        guard panel.frame != frame else { return false }
+        panel.setFrame(frame, display: true)
+        return true
     }
 
     /// 稍等一下再反应，鼠标只是路过时不打扰。
@@ -99,31 +104,62 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if tab == .review { review.appear() }
         hovering?.cancel()
         nav.unread = false
-        if !nav.expanded { place(expanded: true) }
+        let moved = !nav.expanded && !opening && place(expanded: true)
+        panel.typing = true
         panel.makeKeyAndOrderFront(nil)
         guard !nav.expanded, !opening else { return }
-        // 等窗口按新尺寸排好版再动，才会从刘海正中展开
+        guard moved else { return open() }
+        // 换了屏幕，等窗口排好版再动，才会从正中展开
         opening = true
         Task {
             panel.contentView?.layoutSubtreeIfNeeded()
             try? await Task.sleep(for: .milliseconds(20))
             opening = false
-            withAnimation(.spring(duration: 0.32, bounce: 0.12)) { (nav.expanded, nav.hover) = (true, false) }
-            host.track()
+            open()
         }
+    }
+    private func open() {
+        withAnimation(.spring(duration: 0.32, bounce: 0.12)) { (nav.expanded, nav.hover) = (true, false) }
+        host.track()
     }
 
     func collapse() {
         guard nav.expanded else { return }
-        withAnimation(.spring(duration: 0.26, bounce: 0)) { nav.expanded = false }
+        panel.typing = false
+        withAnimation(.spring(duration: 0.3, bounce: 0)) { nav.expanded = false }
+        host.track()
         Task {
-            try? await Task.sleep(for: .milliseconds(280))
+            try? await Task.sleep(for: .milliseconds(340))
             guard !nav.expanded, !opening else { return }
-            // 先移开再放回，键盘焦点才会还给原来的软件
-            panel.orderOut(nil)
-            place(expanded: false)
+            // 点别处收回时，键盘焦点已经在别处；按 Esc 或箭头收回时才需要还回去
+            if panel.isKeyWindow { giveBackFocus() }
+            if place(expanded: false) { host.track() }
+        }
+    }
+
+    /// 只有让窗口离开一下，系统才会把键盘焦点还给原来的软件。这一瞬间用一张同样的图垫着，看不出变化。
+    private func giveBackFocus() {
+        guard let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { return panel.orderOut(nil) }
+        host.cacheDisplay(in: host.bounds, to: rep)
+        let image = NSImage(size: host.bounds.size)
+        image.addRepresentation(rep)
+        let cover = NSPanel(contentRect: panel.frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        cover.level = panel.level
+        cover.collectionBehavior = panel.collectionBehavior
+        cover.backgroundColor = .clear
+        cover.isOpaque = false
+        cover.hasShadow = false
+        cover.ignoresMouseEvents = true
+        cover.isReleasedWhenClosed = false
+        cover.contentView = NSImageView(image: image)
+        cover.setFrame(panel.frame, display: true)
+        cover.orderFrontRegardless()
+        Task {
+            try? await Task.sleep(for: .milliseconds(50))
+            if !nav.expanded { panel.orderOut(nil) }
             panel.orderFrontRegardless()
-            host.track()
+            try? await Task.sleep(for: .milliseconds(80))
+            cover.orderOut(nil)
         }
     }
 
@@ -146,6 +182,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let source = Selection.source()
         hovering?.cancel()
         (nav.expanded, nav.hover) = (false, false)
+        panel.typing = false
         panel.orderOut(nil)
         place(expanded: false)
         Task {
