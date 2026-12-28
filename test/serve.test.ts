@@ -171,3 +171,44 @@ test('题目不好：给出新题目，改名后进度和评判跟着走，这�
   assert.equal((await s.call('ungrade', { id: w.id })).result.undone, w.id)
   assert.equal((await s.call('today')).result.count, 0)
 })
+
+test('问知识库：AI 挑笔记、检索补充，回答带出处；接着问沿用编号；只留最近一次，沉淀时编号变成链接', async (t) => {
+  const s = start(t)
+  fs.mkdirSync(path.join(s.vault, '_drafts'))
+  fs.writeFileSync(path.join(s.vault, '_drafts/草稿.md'), '光合作用的草稿')
+  fs.appendFileSync(path.join(s.vault, '.mindgrain/config.yml'), 'exclude: [_drafts]\n')
+  fs.writeFileSync(path.join(s.vault, '杂记.md'), '# 植物\n光合作用发生在叶绿体\n')
+  const a = (await s.call('vault_ask', { text: '光合作用在哪里发生' })).result
+  assert.deepEqual(a.notes, ['乙是什么.md', '杂记.md'], '题目看不出来的靠全文检索补上，排除的文件夹不给 AI 看')
+  assert.deepEqual(a.talk.map((x: any) => x.cited), [undefined, [1, 2]], '对不上的编号不算出处')
+  assert.deepEqual(s.events.map((e) => e.event), ['notes', 'delta', 'delta'])
+  assert.match(s.log(), /pick 清单\n[\s\S]*notes 1乙是什么,2杂记/)
+
+  const b = (await s.call('vault_ask', { id: a.id, text: '甲呢' })).result
+  assert.equal(b.talk.length, 4)
+  assert.deepEqual(b.notes.slice(0, 2), a.notes, '之前的编号不变')
+  assert.match(s.log(), /pick 追问/)
+  assert.equal(s.log().match(/^new$/gm)!.length, 1, '接着问沿用会话')
+
+  // 换别的聊过再回来，带上之前的对话
+  const other = (await s.call('capture_new', { text: '丁' })).result
+  await s.call('capture_ask', { id: other.id, text: '这是什么' })
+  await s.call('vault_ask', { id: a.id, text: '甲呢' })
+  assert.match(s.log(), /带对话/)
+  assert.match((await s.call('vault_ask', { id: other.id, text: 'x' })).error, /不是在问知识库/)
+
+  // 停在还没有内容的时候：不留空记录，也不清掉上一次
+  s.on((e) => { if (e.text === ' ') s.send({ method: 'stop', params: { role: 'ask' } }) })
+  assert.match((await s.call('vault_ask', { text: '空着' })).error, /已停止/)
+  const ids = async () => (await s.call('capture_list')).result.items.map((i: any) => i.id).sort()
+  assert.deepEqual(await ids(), [a.id, other.id].sort())
+  const c = (await s.call('vault_ask', { text: '挑不出，光合作用' })).result
+  assert.deepEqual(c.notes, ['杂记.md'])
+  assert.deepEqual(await ids(), [c.id, other.id].sort(), '新的一次提问替换上一次')
+  await s.call('capture_keep', { id: c.id })
+  const d = (await s.call('vault_ask', { text: '乙' })).result
+  assert.deepEqual(await ids(), [c.id, d.id, other.id].sort(), '说了要留的不清掉')
+  const draft = (await s.call('draft', { id: d.id })).result
+  assert.match(draft.text, /乙是这样 \[\[乙是什么\]\]/)
+  assert.equal((await s.call('capture_list')).result.items.find((i: any) => i.id === d.id).temp, undefined, '开始沉淀就算要留')
+})

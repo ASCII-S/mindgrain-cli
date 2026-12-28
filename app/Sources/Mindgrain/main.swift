@@ -170,7 +170,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let text = await Selection.text()
             show(.capture)
             if let text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { await capture.add(text: text, image: nil, source: source) }
-            else { capture.open(nil); capture.error = "没有取到选中的文字，可以试试截图提问" }
+            else { capture.open(nil); capture.notice = "没有取到选中的文字。可以直接问知识库，也可以截图提问。" }
         }
     }
 

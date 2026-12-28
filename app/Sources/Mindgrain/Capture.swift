@@ -2,10 +2,15 @@ import AppKit
 import SwiftUI
 
 struct Captured: Identifiable {
-    struct Turn { let mine: Bool; let text: String }
+    /// cited：引用了 notes 里的第几篇，从 1 开始
+    struct Turn { let mine: Bool; let text: String; let cited: [Int] }
     let id, text, app, title, url: String
     let image: String?
     let talk: [Turn]
+    /// 问知识库时才有：给 AI 看过的笔记
+    let notes: [String]?
+    /// 没说要留，下次问知识库时会清掉
+    let temp: Bool
     init?(_ j: JSON) {
         guard let id = j["id"] as? String else { return nil }
         let s = j["source"] as? JSON ?? [:]
@@ -13,8 +18,12 @@ struct Captured: Identifiable {
         text = j["text"] as? String ?? ""
         image = j["image"] as? String
         (app, title, url) = (s["app"] as? String ?? "", s["title"] as? String ?? "", s["url"] as? String ?? "")
-        talk = (j["talk"] as? [JSON] ?? []).map { Turn(mine: $0["from"] as? String == "user", text: $0["text"] as? String ?? "") }
+        talk = (j["talk"] as? [JSON] ?? []).map { Turn(mine: $0["from"] as? String == "user", text: $0["text"] as? String ?? "", cited: $0["cited"] as? [Int] ?? []) }
+        notes = j["notes"] as? [String]
+        temp = j["temp"] as? Bool ?? false
     }
+    /// 刚开始问知识库，核心那边还没有记录
+    static let asking = Captured(["id": "", "notes": [String](), "temp": true])!
     var label: String { text.isEmpty ? "截图" : String(text.prefix(80)).replacingOccurrences(of: "\n", with: " ") }
 }
 
@@ -26,6 +35,13 @@ final class Capture: ObservableObject {
     @Published var asked: String?
     @Published var reply = ""
     @Published var error: String?
+    @Published var notice: String?
+    /// 问知识库的输入框
+    @Published var vaultQuestion = ""
+    /// 正在答的是哪一条；这次给 AI 看的笔记，nil 表示还在找
+    @Published var askedID: String?
+    @Published var reading: [String]?
+    @Published var found = 0
 
     /// 正在起草或修改要写进知识库的内容
     @Published var drafting = false
@@ -68,7 +84,7 @@ final class Capture: ObservableObject {
 
     func open(_ c: Captured?) {
         current = c
-        (question, reply, wish, error, saved) = ("", "", "", nil, nil)
+        (question, wish, error, notice, saved) = ("", "", nil, nil, nil)
         (hasDraft, similar) = (false, [])
         dropAttach()
     }
@@ -77,16 +93,42 @@ final class Capture: ObservableObject {
         let text = question.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let c = current, !text.isEmpty, asked == nil else { return }
         (question, reply, error) = ("", "", nil)
-        asked = text
+        (asked, askedID, reading) = (text, c.id, nil)
+        let vault = c.notes != nil
+        var p: JSON = ["text": text]
+        if !c.id.isEmpty { p["id"] = c.id }
         Task {
             do {
-                let r = try await core.call("capture_ask", ["id": c.id, "text": text], onEvent: { [weak self] in self?.reply += $0["text"] as? String ?? "" })
+                let r = try await core.call(vault ? "vault_ask" : "capture_ask", p, onEvent: { [weak self] in
+                    guard let self else { return }
+                    if let n = $0["notes"] as? [String] { (reading, found) = (n, $0["found"] as? Int ?? 0) }
+                    reply += $0["text"] as? String ?? ""
+                })
                 if current?.id == c.id { current = Captured(r) }
             } catch {
                 self.error = error.localizedDescription
-                question = text
+                if current?.id == c.id { question = text }
             }
-            (asked, reply) = (nil, "")
+            (asked, askedID, reply) = (nil, nil, "")
+            if vault { await refresh() }
+        }
+    }
+
+    /// 新开一次对知识库的提问。
+    func askVault(_ text: String) {
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, asked == nil, !drafting else { return }
+        open(.asking)
+        (question, vaultQuestion) = (text, "")
+        ask()
+    }
+
+    func keep(_ c: Captured) {
+        Task {
+            do {
+                let kept = Captured(try await core.call("capture_keep", ["id": c.id]))
+                if current?.id == c.id { current = kept }
+            } catch { self.error = error.localizedDescription }
+            await refresh()
         }
     }
 

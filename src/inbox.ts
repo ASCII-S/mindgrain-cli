@@ -12,7 +12,12 @@ export type Captured = {
   /** 截图的完整路径 */
   image?: string
   source?: { app?: string; title?: string; url?: string }
-  talk: { from: 'user' | 'agent'; text: string }[]
+  /** cited：这段回答引用了 notes 里的第几篇，从 1 开始 */
+  talk: { from: 'user' | 'agent'; text: string; cited?: number[] }[]
+  /** 问知识库时才有：给 AI 看过的笔记，顺序就是编号 */
+  notes?: string[]
+  /** 用户还没说要留，下次再问知识库时清掉 */
+  temp?: boolean
 }
 
 const dir = () => path.join(home(), 'inbox')
@@ -40,6 +45,16 @@ export function add(input: { text?: string; image?: string; source?: Captured['s
     fs.copyFileSync(input.image, c.image)
   }
   return save(c)
+}
+
+/** 问知识库的一次对话。平时查资料很频繁，只留最近一次；要留下的由用户决定。 */
+export function addAsked(text: string): Captured {
+  for (const c of list()) if (c.temp) remove(c.id)
+  return { ...add({ text, source: { app: '知识库' } }), notes: [], temp: true }
+}
+export function keep(id: string): Captured {
+  const { temp, ...c } = get(id)
+  return temp ? save(c) : c
 }
 
 export function get(id: string): Captured {

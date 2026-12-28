@@ -10,6 +10,7 @@ import { docState, graph, notReady, setPrereqs } from './prereq.ts'
 import { enroll, follow, forget, loadProgress, putBack, relink, undo, update, type Row } from './progress.ts'
 import { setQa } from './qa.ts'
 import { capture, pending, saveQuestions } from './questions.ts'
+import { recall } from './recall.ts'
 import { count, daysBetween, grade, GRADES, HARD_LAPSES, learnt, localToday, pullForward, queue, resolveFolder, reviewedOn, type Grade } from './review.ts'
 import { cardId, inFolder, scan } from './scan.ts'
 import { search } from './search.ts'
@@ -102,6 +103,7 @@ export const REVIEW: Record<string, Command> = {
     }
   },
   search: (vault, _, words) => search(vault, words),
+  recall: (vault, text, words) => recall(vault, parseConfig(text), words.join(' ')),
   capture(vault, text, words, o) {
     const s = open(vault, text)
     return { captured: capture(vault, words.join(' '), s.today, o.from && s.find(o.from).path) }

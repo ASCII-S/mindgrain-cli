@@ -40,6 +40,9 @@ export class Agent {
     return this.#session
   }
 
+  /** 上一次回答是不是被用户叫停的 */
+  get stopped() { return this.#stopped }
+
   /** 换一个新会话，旧对话不再带入。 */
   renew(): Promise<string> {
     this.#session = undefined

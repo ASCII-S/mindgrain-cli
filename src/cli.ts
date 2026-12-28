@@ -20,6 +20,7 @@ const HELP = `mindgrain：复习 Markdown 知识库
   stats                       查看总进度
   today                       列出今天复习过的题
   search <关键词…>            在库里搜索
+  recall <问题>               找出能回答这个问题的笔记和段落
   capture <问题> [--from ID]  暂存库里没有答案的新问题
   relink <旧ID> <文件>        文档改名又改内容后，把旧进度接到新文档
 

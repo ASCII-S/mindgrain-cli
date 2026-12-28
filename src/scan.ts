@@ -82,6 +82,10 @@ export function linkResolver(paths: string[]): (name: string) => string | undefi
   return (name) => full.get(key(name)) ?? base.get(key(name))
 }
 
+/** 配置纳入、又没有排除的文档；给 agent 看的说明文件不算。 */
+export const inScope = (config: Config, rel: string) =>
+  config.include.some((f) => inFolder(rel, f)) && !config.exclude.some((f) => excluded(rel, f)) && !AGENT_FILES.has(path.basename(rel))
+
 export function scan(vault: string, config: Config): Scan {
   const out: Scan = { files: 0, items: [], missing: [], skipped: 0, stale: [], problems: [] }
   const seen = new Map<string, string>()
@@ -91,8 +95,7 @@ export function scan(vault: string, config: Config): Scan {
   const files = listMarkdown(vault)
   const resolve = linkResolver(files.map((f) => f.rel))
   for (const { rel, abs } of files) {
-    if (!config.include.some((f) => inFolder(rel, f)) || config.exclude.some((f) => excluded(rel, f))) continue
-    if (AGENT_FILES.has(path.basename(rel))) continue
+    if (!inScope(config, rel)) continue
     out.files++
     const problem = (message: string) => out.problems.push({ path: rel, message })
     const doc = parseDoc(fs.readFileSync(abs, 'utf8'))

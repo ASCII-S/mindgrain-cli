@@ -15,15 +15,23 @@ struct CaptureView: View {
         }
         .padding(20)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .onChange(of: capture.current?.id, initial: true) { focused = capture.current != nil }
+        .onChange(of: capture.current?.id, initial: true) { focused = true }
         .task { await capture.refresh() }
     }
 
     @ViewBuilder private var errorLine: some View {
         if let e = capture.error { Text(e).font(.callout).foregroundStyle(.red).textSelection(.enabled) }
+        else if let n = capture.notice { Text(n).font(.callout).foregroundStyle(.secondary) }
     }
 
     @ViewBuilder private var list: some View {
+        HStack {
+            TextField("问自己的知识库，先从笔记里找答案", text: $capture.vaultQuestion)
+                .textFieldStyle(.roundedBorder).focused($focused).onSubmit { capture.askVault(capture.vaultQuestion) }
+            Button("提问") { capture.askVault(capture.vaultQuestion) }.buttonStyle(.borderedProminent).disabled(capture.vaultQuestion.isEmpty)
+        }
+        .disabled(capture.asked != nil || capture.drafting)
+        if capture.asked != nil { HStack { ProgressView().controlSize(.small); Text("上一个问题还在回答").font(.caption).foregroundStyle(.secondary) } }
         HStack {
             Text("待整理").font(.title3.weight(.semibold))
             Spacer()
@@ -40,7 +48,7 @@ struct CaptureView: View {
                         Button { capture.open(c) } label: {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(c.label).lineLimit(1)
-                                Text([c.app, c.title].filter { !$0.isEmpty }.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                Text(c.temp ? "知识库 · 下次问知识库时清掉" : [c.app, c.title].filter { !$0.isEmpty }.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                             }
                             .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                         }
@@ -56,6 +64,7 @@ struct CaptureView: View {
         HStack {
             Button { capture.open(nil) } label: { Image(systemName: "chevron.left") }.buttonStyle(.borderless).help("返回待整理")
             if let u = URL(string: c.url), !c.url.isEmpty { Link(c.title.isEmpty ? c.url : c.title, destination: u).lineLimit(1) }
+            else if c.notes != nil { Text("问知识库").foregroundStyle(.secondary) }
             else { Text([c.app, c.title].filter { !$0.isEmpty }.joined(separator: " · ")).lineLimit(1).foregroundStyle(.secondary) }
             Spacer()
         }
@@ -66,36 +75,84 @@ struct CaptureView: View {
                     if let i = c.image, let img = NSImage(contentsOfFile: i) {
                         Image(nsImage: img).resizable().scaledToFit().frame(maxHeight: 180, alignment: .leading)
                     }
-                    if !c.text.isEmpty {
+                    if !c.text.isEmpty && c.notes == nil {
                         Text(c.text).lineLimit(c.talk.isEmpty ? 12 : 4).foregroundStyle(.secondary).padding(.leading, 10)
                             .overlay(alignment: .leading) { Rectangle().fill(.tertiary).frame(width: 2) }
                     }
-                    ForEach(Array(c.talk.enumerated()), id: \.offset) { _, t in turn(t.mine, t.text) }
-                    if let a = capture.asked {
+                    ForEach(Array(c.talk.enumerated()), id: \.offset) { _, t in
+                        turn(t.mine, t.text, c.notes)
+                        if let n = c.notes, !t.mine { sources(t.cited, n) }
+                    }
+                    if let a = capture.asked, capture.askedID == c.id {
                         turn(true, a)
-                        turn(false, capture.reply)
-                        HStack { ProgressView().controlSize(.small); Button("停止") { capture.core.stop("ask") }.buttonStyle(.link) }
+                        if !capture.reply.isEmpty { turn(false, capture.reply, capture.reading) }
+                        HStack {
+                            ProgressView().controlSize(.small)
+                            if c.notes != nil && capture.reply.isEmpty {
+                                Text(capture.reading == nil ? "正在找相关的笔记" : capture.found == 0 ? "没找到相关的笔记" : "找到 \(capture.found) 篇，正在读").foregroundStyle(.secondary)
+                            }
+                            Button("停止") { capture.core.stop("ask") }.buttonStyle(.link)
+                        }
                     }
                     Color.clear.frame(height: 1).id("end")
                 }
                 .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                .environment(\.openURL, OpenURLAction { url in
+                    guard url.scheme == Self.note else { return .systemAction }
+                    let all = capture.current?.id == capture.askedID ? capture.reading ?? c.notes : c.notes
+                    if let n = Int(url.absoluteString.dropFirst(Self.note.count + 1)), let all, all.indices.contains(n - 1) { openNote(all[n - 1]) }
+                    return .handled
+                })
             }
             .onChange(of: capture.reply) { proxy.scrollTo("end", anchor: .bottom) }
         }
         errorLine
         HStack {
-            TextField(c.talk.isEmpty ? "想问什么？例如：这是什么意思" : "接着问，或用自己的话说一遍", text: $capture.question)
+            TextField(c.notes != nil ? "接着问" : c.talk.isEmpty ? "想问什么？例如：这是什么意思" : "接着问，或用自己的话说一遍", text: $capture.question)
                 .textFieldStyle(.roundedBorder).focused($focused).onSubmit(capture.ask).disabled(capture.drafting)
             if capture.drafting { ProgressView().controlSize(.small); Text("起草中").foregroundStyle(.secondary) }
             else {
-                Button("不留") { capture.discard(c) }.disabled(capture.asked != nil)
-                Button("沉淀成卡片", action: capture.makeDraft).buttonStyle(.borderedProminent).disabled(capture.asked != nil)
+                Group {
+                    if c.temp { Button("先留着") { capture.keep(c) }.help("放进待整理，下次问知识库时不清掉") }
+                    else { Button("不留") { capture.discard(c) } }
+                    Button("沉淀成卡片", action: capture.makeDraft).buttonStyle(.borderedProminent)
+                }
+                .disabled(capture.asked != nil || c.id.isEmpty)
             }
         }
     }
 
-    private func turn(_ mine: Bool, _ text: String) -> some View {
-        Text(mine ? AttributedString(text) : ReviewView.markdown(text)).fontWeight(mine ? .semibold : .regular).lineSpacing(3)
+    private func turn(_ mine: Bool, _ text: String, _ notes: [String]? = nil) -> some View {
+        Text(mine ? AttributedString(text) : Self.linked(ReviewView.markdown(text), notes?.count ?? 0)).fontWeight(mine ? .semibold : .regular).lineSpacing(3)
+    }
+
+    /// 回答下面列出引用的笔记，点开就是原文；没引用也说清楚。
+    @ViewBuilder private func sources(_ cited: [Int], _ notes: [String]) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            if cited.isEmpty { Text("这段回答没有引用你的笔记").foregroundStyle(.orange) }
+            ForEach(cited.filter { notes.indices.contains($0 - 1) }, id: \.self) { n in
+                Button("[\(n)] \(((notes[n - 1] as NSString).lastPathComponent as NSString).deletingPathExtension)") { openNote(notes[n - 1]) }
+                    .buttonStyle(.link).lineLimit(1).help("在 Obsidian 里打开\n\(notes[n - 1])")
+            }
+        }
+        .font(.caption)
+    }
+
+    private static let note = "mindgrain-note"
+    /// 把 [2]、[1, 3] 里的编号变成可以点的链接。
+    static func linked(_ text: AttributedString, _ count: Int) -> AttributedString {
+        guard count > 0 else { return text }
+        var out = text
+        let s = String(text.characters), all = NSRange(s.startIndex..., in: s)
+        let group = try! NSRegularExpression(pattern: "\\[\\d+(?:\\s*[,，、]\\s*\\d+)*\\]"), number = try! NSRegularExpression(pattern: "\\d+")
+        for g in group.matches(in: s, range: all) {
+            for m in number.matches(in: s, range: g.range) {
+                guard let r = Range(m.range, in: s), let n = Int(s[r]), (1...count).contains(n) else { continue }
+                let from = out.characters.index(out.startIndex, offsetBy: s.distance(from: s.startIndex, to: r.lowerBound))
+                out[from..<out.characters.index(from, offsetBy: s.distance(from: r.lowerBound, to: r.upperBound))].link = URL(string: "\(note):\(n)")
+            }
+        }
+        return out
     }
 
     @ViewBuilder private var draft: some View {
@@ -263,12 +320,16 @@ struct NotesView: View {
     @ObservedObject var notes: Notes
     let open: (String) -> Void
     let manage: (String, Edit.Mode) -> Void
+    let ask: (String) -> Void
     @FocusState private var focused: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            TextField("搜索笔记，多个关键词用空格隔开", text: $notes.text).textFieldStyle(.roundedBorder).focused($focused)
-                .onChange(of: notes.text) { notes.search() }.onSubmit { notes.search(after: 0) }
+            HStack {
+                TextField("搜索笔记，多个关键词用空格隔开", text: $notes.text).textFieldStyle(.roundedBorder).focused($focused)
+                    .onChange(of: notes.text) { notes.search() }.onSubmit { notes.search(after: 0) }
+                Button("问 AI") { ask(notes.text) }.disabled(notes.text.isEmpty).help("让 AI 从笔记里找答案")
+            }
             if let e = notes.error { Text(e).font(.callout).foregroundStyle(.red) }
             if notes.hits.isEmpty && notes.searched { Text("没有找到").foregroundStyle(.secondary) }
             ScrollView {
