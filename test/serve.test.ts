@@ -160,7 +160,12 @@ test('题目不好：给出新题目，改名后进度和评判跟着走，这�
   const s = start(t)
   const q = (await s.call('next')).result
   await s.call('explain', { id: q.id })
+  const c = (await s.call('capture_new', { text: '丁' })).result
+  await s.call('capture_ask', { id: c.id, text: '这是什么' })
   assert.deepEqual((await s.call('suggest_titles', { path: q.path })).result.titles, ['新题目一', '新题目二'])
+  const sessions = s.log().match(/^new$/gm)!.length
+  await s.call('capture_ask', { id: c.id, text: '这是什么' })
+  assert.equal(s.log().match(/^new$/gm)!.length, sessions + 1, '起名用过的会话不拿来接着聊')
   const p = (await s.call('plan_rename', { path: q.path, title: '新题目一' })).result
   assert.ok(fs.existsSync(path.join(s.vault, q.path)), '预览时不动文件')
   const w = (await s.call('write', { plan: p.plan })).result

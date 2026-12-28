@@ -239,6 +239,9 @@ final class Edit: ObservableObject {
     @Published var wish = ""
     @Published var title = ""
     @Published var titles: [String] = []
+    /// 正在后台起名，不影响自己输入
+    @Published var suggesting = false
+    private var titled: String?
     @Published var busy = false
     @Published var files: [FileDiff] = []
     @Published var error: String?
@@ -257,12 +260,14 @@ final class Edit: ObservableObject {
 
     func open(_ p: String?, _ m: Mode = .content) {
         path = p
+        if p != nil { Task { _ = try? await core.call("warm") } }
         set(m)
     }
     func set(_ m: Mode) {
         mode = m
-        (wish, title, titles, written, canUngrade) = ("", name, [], false, false)
+        (wish, title, written, canUngrade) = ("", name, false, false)
         clear()
+        if m == .title && titled != path { suggest() }
         if m == .delete { preview() }
     }
     func clear() { (files, plan, error) = ([], nil, nil) }
@@ -292,7 +297,16 @@ final class Edit: ObservableObject {
         }
     }
     func suggest() {
-        run("suggest_titles", ["text": wish]) { [weak self] r in self?.titles = r["titles"] as? [String] ?? [] }
+        guard let path else { return }
+        (titled, titles, suggesting) = (path, [], true)
+        Task {
+            var got: [String] = [], failed: String?
+            do { got = try await core.call("suggest_titles", ["path": path])["titles"] as? [String] ?? [] } catch { failed = error.localizedDescription }
+            // 等的时候换了别的笔记，这次的结果就不要了
+            guard titled == path else { return }
+            (titles, suggesting) = (got, false)
+            if let failed { titled = nil; if self.path == path && mode == .title { error = failed } }
+        }
     }
     var ready: Bool { plan != nil && !busy }
 

@@ -272,12 +272,17 @@ struct EditView: View {
             TextField("新题目，也是复习时的问题", text: Binding(get: { edit.title }, set: { edit.title = $0; edit.clear() }))
                 .textFieldStyle(.roundedBorder).onSubmit(edit.preview)
             if edit.busy { ProgressView().controlSize(.small) }
-            Button("AI 起名", action: edit.suggest)
             Button("预览", action: edit.preview).disabled(edit.title.isEmpty || edit.title == edit.name)
         }
         .disabled(edit.busy || edit.written)
-        if !edit.titles.isEmpty && !edit.written {
+        if !edit.written {
             VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text(edit.suggesting ? "AI 正在起名，也可以直接自己写" : edit.titles.isEmpty ? "可以让 AI 起几个" : "AI 起的，点一下就用").foregroundStyle(.secondary)
+                    if edit.suggesting { ProgressView().controlSize(.small) }
+                    else { Button(edit.titles.isEmpty ? "AI 起名" : "换一批", action: edit.suggest).buttonStyle(.link) }
+                }
+                .font(.caption)
                 ForEach(edit.titles, id: \.self) { t in
                     Button(t) { edit.title = t; edit.preview() }.buttonStyle(.link).multilineTextAlignment(.leading)
                 }

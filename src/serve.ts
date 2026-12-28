@@ -254,7 +254,7 @@ export class Service {
   #text() { return fs.readFileSync(path.join(this.#vault(), CONFIG_PATH), 'utf8') }
 
   /** 复习之外的请求按用途分开排队，互不等待。 */
-  static role = (method: string): Role => (/^(capture|vault)_ask$/.test(method) ? 'ask' : /^(draft|edit|attach|suggest_titles)$/.test(method) ? 'write' : 'review')
+  static role = (method: string): Role => (/^(capture_ask|vault_ask|suggest_titles)$/.test(method) ? 'ask' : /^(draft|edit|attach)$/.test(method) ? 'write' : 'review')
 
   readonly methods: Record<string, (p: Params, emit: Emit) => unknown> = {
     state: () => {
@@ -444,8 +444,13 @@ export class Service {
       const change = { path: rel, before, after }
       return { attach: { change, title }, files: preview({ changes: [change] }).files }
     },
+    /** 打开“修改”时先把 agent 启动好，接着起名就不用等。 */
+    warm: () => { this.#agent('ask').warm().catch(() => {}); return {} },
+    /** 起名用提问的模型：题目短，不需要写作模型慢慢想。 */
     suggest_titles: async ({ path: file = '', text = '' }) => {
-      const { abs, rel } = insideVault(this.#vault(), file), agent = this.#agent('write')
+      const { abs, rel } = insideVault(this.#vault(), file), agent = this.#agent('ask')
+      // 占用了提问的会话，下次提问要重新开始
+      this.#asking = '?'
       await agent.renew()
       const answer = await agent.prompt(titlePrompt({ title: path.basename(rel, '.md'), doc: fs.readFileSync(abs, 'utf8') }, text))
       const titles = [...new Set(answer.split('\n').map((l) => safeName(l.replace(/^\s*(?:[-*]|\d+[.、)])\s*/, ''))).filter(Boolean))].slice(0, 3)

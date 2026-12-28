@@ -78,8 +78,11 @@ enum Snapshot {
             // 改题目：起名、预览、写入、评判不算
             let old = r.question?.path ?? ""
             d.edit.set(.title)
-            d.edit.suggest()
-            await wait { !d.edit.busy }
+            await save("3a-起名中", after: 300)
+            let began = Date.now
+            await wait { !d.edit.suggesting }
+            print("起名用时 \(Int(-began.timeIntervalSinceNow * 1000)) 毫秒：\(d.edit.titles)")
+            await save("3a2-起好名")
             d.edit.title = d.edit.titles.first ?? "新题目"
             d.edit.preview()
             await wait { !d.edit.busy }
