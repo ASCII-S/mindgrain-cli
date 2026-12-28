@@ -20,6 +20,7 @@ cd <知识库> && mindgrain init          # 先看配置草稿，加 --write 保
 在知识库里对 agent 说：
 
 - “复习”“复习 某个文件夹”“今天复习了什么”“复习进度”（mindgrain-review）
+- “带我读这份资料”“继续读”（mindgrain-learn）
 - “给这篇笔记出题”“处理待解问题”（mindgrain-create）
 
 文件名就是问题的卡片可以直接复习；普通笔记要先出题，问答写在文档头部。

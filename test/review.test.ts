@@ -8,7 +8,7 @@ import { DEFAULTS, parseConfig } from '../src/config.ts'
 import type { Row } from '../src/progress.ts'
 import { daysBetween, grade, queue, resolveFolder, type Grade } from '../src/review.ts'
 import type { Item } from '../src/scan.ts'
-import { capture } from '../src/search.ts'
+import { addQuestion } from '../src/questions.ts'
 
 const item = (id: string, p = `A/${id}.md`): Item => ({ id, path: p, question: id, from: 'card', hash: id })
 const plus = (day: string, n: number) => new Date(Date.parse(`${day}T00:00:00Z`) + n * 864e5).toISOString().slice(0, 10)
@@ -162,7 +162,7 @@ test('改名后进度不丢；改名又改内容时可以手动接回；进度�
   assert.equal(fs.readFileSync(progress, 'utf8'), text)
 })
 
-test('搜索按命中排序；新问题只登记一次', (t) => {
+test('搜索按命中排序；新问题先暂存，复习后再写进文档并清空', (t) => {
   const { v, run } = vault(t)
   fs.writeFileSync(path.join(v, 'A/代理.md'), '# Proxy 线程\n负责网络收发\n')
   fs.writeFileSync(path.join(v, 'A/别的.md'), '提到 proxy\n')
@@ -170,6 +170,10 @@ test('搜索按命中排序；新问题只登记一次', (t) => {
   assert.deepEqual(run('search', '不存在的词'), [])
   assert.equal(run('capture', '为什么要代理？').captured, true)
   assert.equal(run('capture', '为什么要代理？').captured, false)
+  assert.ok(!fs.existsSync(path.join(v, '.mindgrain/questions.md')))
+  assert.deepEqual(run('questions', 'save').saved, ['为什么要代理？'])
+  assert.ok(!fs.existsSync(path.join(v, '.mindgrain/new-questions.json')))
+  assert.deepEqual(run('questions', 'save').saved, [])
   assert.equal(fs.readFileSync(path.join(v, '.mindgrain/questions.md'), 'utf8'), '# 待解问题\n\n- 为什么要代理？（2027-01-01）\n')
 })
 
@@ -179,10 +183,10 @@ test('新问题可以记到已有笔记的“待解问题”一节，其他内�
   const file = path.join(v, 'box.md')
   for (const tail of ['', '\n# 其他\n\n正文\n']) {
     fs.writeFileSync(file, head + tail)
-    assert.equal(capture(v, 'box.md', '新问题？', START, 'A/一.md'), true)
+    assert.equal(addQuestion(v, 'box.md', { q: '新问题？', date: START, from: 'A/一.md' }), true)
     assert.equal(fs.readFileSync(file, 'utf8'), `${head}- 新问题？（${START}，来自 [[一]]）\n${tail}`)
-    assert.equal(capture(v, 'box.md', '旧问题。', START), false)
-    assert.equal(capture(v, 'box.md', '新问题？', START), false)
+    assert.equal(addQuestion(v, 'box.md', { q: '旧问题。', date: START }), false)
+    assert.equal(addQuestion(v, 'box.md', { q: '新问题？', date: START }), false)
   }
   assert.throws(() => parseConfig('questions: ../x.md'), /questions/)
 })

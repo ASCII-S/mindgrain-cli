@@ -1,6 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import { writeAtomic } from './qa.ts'
+import { localFile, writeAtomic } from './files.ts'
 import type { Item } from './scan.ts'
 
 /** 一个问题当前的复习进度。日期都是本地日期 YYYY-MM-DD。 */
@@ -23,7 +23,7 @@ export type Row = {
 export type Progress = { rows: Map<string, Row>; lost: { row: Row; candidates: string[] }[] }
 
 const file = (vault: string) => path.join(vault, '.mindgrain', 'progress.jsonl')
-const undoFile = (vault: string) => path.join(vault, '.mindgrain', 'undo.json')
+const undoFile = (vault: string) => localFile(vault, 'undo.json')
 const DATE = /^\d{4}-\d{2}-\d{2}$/
 
 function readRows(vault: string): Map<string, Row> {
@@ -65,10 +65,7 @@ export function loadProgress(vault: string, items: Item[]): Progress {
 }
 
 function save(vault: string, rows: Map<string, Row>) {
-  const dir = path.dirname(file(vault))
-  fs.mkdirSync(dir, { recursive: true })
-  const ignore = path.join(dir, '.gitignore')
-  if (!fs.existsSync(ignore)) fs.writeFileSync(ignore, 'undo.json\n*.tmp\n')
+  fs.mkdirSync(path.dirname(file(vault)), { recursive: true })
   const sorted = [...rows.values()].sort((a, b) => (a.id < b.id ? -1 : 1))
   writeAtomic(file(vault), sorted.map((r) => `${JSON.stringify(r)}\n`).join(''))
 }

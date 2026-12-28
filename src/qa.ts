@@ -1,7 +1,7 @@
 import { randomInt } from 'node:crypto'
 import fs from 'node:fs'
-import path from 'node:path'
 import type { Config } from './config.ts'
+import { insideVault, writeAtomic } from './files.ts'
 import { parseDoc, withReview, type Qa } from './markdown.ts'
 import { readReview, scan } from './scan.ts'
 
@@ -14,19 +14,9 @@ const newId = (taken: Set<string>) => {
   }
 }
 
-export function writeAtomic(file: string, text: string) {
-  const tmp = path.join(path.dirname(file), `.${path.basename(file)}.${process.pid}.tmp`)
-  try {
-    fs.writeFileSync(tmp, text, { mode: fs.existsSync(file) ? fs.statSync(file).mode : 0o644 })
-    fs.renameSync(tmp, file)
-  } finally { fs.rmSync(tmp, { force: true }) }
-}
-
 /** 用一组问答整体替换文档里的问答。沿用旧问题要带上它的 id，否则进度会重新开始。 */
 export function setQa(vault: string, config: Config, file: string, input: unknown): Qa[] {
-  const root = fs.realpathSync(vault)
-  const abs = fs.realpathSync(path.resolve(root, file))
-  if (!abs.startsWith(root + path.sep) || !abs.endsWith('.md')) throw new Error('只能写入当前知识库里的 Markdown 文件')
+  const { root, abs } = insideVault(vault, file)
   if (!Array.isArray(input) || !input.length) throw new Error('需要一个非空的问答列表：[{"q":"…","a":"…"}]')
   if (input.length > MAX_QA) throw new Error(`一篇最多 ${MAX_QA} 个问题，请考虑拆分文档`)
   const text = fs.readFileSync(abs, 'utf8')

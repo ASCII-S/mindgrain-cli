@@ -4,33 +4,47 @@ import path from 'node:path'
 import { parseArgs } from 'node:util'
 import { stringify } from 'yaml'
 import { CONFIG_PATH, findVault, parseConfig } from './config.ts'
+import { check } from './check.ts'
+import { writeAtomic } from './files.ts'
 import { draftConfig } from './init.ts'
+import * as learn from './learn.ts'
 import { loadProgress, relink, undo, update, type Row } from './progress.ts'
-import { setQa, writeAtomic } from './qa.ts'
+import { setQa } from './qa.ts'
+import { capture, pending, saveQuestions } from './questions.ts'
 import { count, daysBetween, grade, GRADES, HARD_LAPSES, localToday, queue, resolveFolder, reviewedOn, type Grade } from './review.ts'
 import { inFolder, scan } from './scan.ts'
-import { capture, search } from './search.ts'
+import { search } from './search.ts'
 
 const HELP = `mindgrain：复习 Markdown 知识库
 
-复习：
+复习（只写 .mindgrain/，不改文档）：
   next                        取下一题：问题和文档路径
   record <ID> <评判>          记录 right、partial 或 wrong，并返回下一题
   undo                        撤回最近一题的评判
   stats                       查看总进度
   today                       列出今天复习过的题
   search <关键词…>            在库里搜索
-  capture <问题> [--from ID]  登记库里没有答案的新问题
+  capture <问题> [--from ID]  暂存库里没有答案的新问题
   relink <旧ID> <文件>        文档改名又改内容后，把旧进度接到新文档
 
   next、record、stats 可加 --folder，只看某个文件夹，写最后一级名字即可
   next、record 可加 --more，做完当天的量后继续
 
+理解与沉淀：
+  questions save              把暂存的新问题写进文档的“待解问题”，并清空暂存
+  learn start <文件>          开始读一份资料，从标准输入读要学会的问题 ["…"]
+  learn list                  列出没读完的资料
+  learn add <文件> <问题>     中途加一个问题
+  learn mark <文件> <序号> <状态> [--card 文档]
+                              状态为 explained、saved 或 dropped；全部处理完自动删除记录
+  learn clear <文件> [--keep] 不读了，删除记录；--keep 把没学完的转为待解问题
+  check <文件…>               检查重名、断链、脚注和能否复习
+  qa set <文件>               从标准输入读 JSON 问答，写入文档头部
+
 准备：
   init [--write]              生成配置草稿并试读；加 --write 才保存
   scan [--folder F] [--json]  读出全部问答
   scan --missing              列出还没有问答的文档
-  qa set <文件>               从标准输入读 JSON 问答，写入文档元数据
 
 通用选项：
   --vault DIR    知识库位置，默认从当前目录向上找
@@ -41,7 +55,8 @@ function main() {
     allowPositionals: true,
     options: {
       vault: { type: 'string' }, config: { type: 'string' }, folder: { type: 'string' },
-      write: { type: 'boolean' }, more: { type: 'boolean' }, from: { type: 'string' }, json: { type: 'boolean' }, missing: { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
+      write: { type: 'boolean' }, more: { type: 'boolean' }, from: { type: 'string' },
+      card: { type: 'string' }, keep: { type: 'boolean' }, json: { type: 'boolean' }, missing: { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
     },
   })
   if (o.help || !cmd) return console.log(HELP)
@@ -70,16 +85,12 @@ function main() {
     const list = o.missing ? r.missing.filter(here) : r.items.filter((i) => here(i.path))
     return console.log(o.json ? JSON.stringify(list, null, 2) : list.join('\n'))
   }
-  if (cmd === 'qa' && rest[0] === 'set' && rest[1]) {
-    const review = setQa(vault, parseConfig(configText), rest[1], JSON.parse(fs.readFileSync(0, 'utf8')))
-    return console.log(JSON.stringify({ ok: true, review }))
-  }
-  const review = REVIEW[cmd]
-  if (review) return console.log(JSON.stringify(review(vault, configText, rest, o), null, 2))
+  const command = REVIEW[cmd] ?? CONTENT[cmd]
+  if (command) return console.log(JSON.stringify(command(vault, configText, rest, o), null, 2))
   throw new Error(`不认识的命令。\n\n${HELP}`)
 }
 
-type Options = { folder?: string; more?: boolean; from?: string }
+type Options = { folder?: string; more?: boolean; from?: string; card?: string; keep?: boolean }
 type Command = (vault: string, configText: string, args: string[], o: Options) => unknown
 
 function open(vault: string, configText: string) {
@@ -96,7 +107,7 @@ function open(vault: string, configText: string) {
     const first = list[0]
     if (!first) {
       const more = !o.more && queue(config, items, rows, today, { folder, more: true }).list.length > 0
-      return { finished: true, reviewed_today: reviewedOn(items, rows, today).length, can_continue: more, total: count(items, rows) }
+      return { finished: true, reviewed_today: reviewedOn(items, rows, today).length, can_continue: more, total: count(items, rows), new_questions: pending(vault).length }
     }
     const { id, question, path: p } = first.item
     return {
@@ -157,7 +168,7 @@ const REVIEW: Record<string, Command> = {
   search: (vault, _, words) => search(vault, words),
   capture(vault, text, words, o) {
     const s = open(vault, text)
-    return { captured: capture(vault, s.config.questions, words.join(' '), s.today, o.from && s.find(o.from).path), file: s.config.questions }
+    return { captured: capture(vault, words.join(' '), s.today, o.from && s.find(o.from).path) }
   },
   relink(vault, text, [id = '', file = '']) {
     const s = open(vault, text)
@@ -165,6 +176,30 @@ const REVIEW: Record<string, Command> = {
     if (found.length !== 1) fail(`需要一个只含一个问题的文档：${file}`)
     relink(vault, s.rows, id, found[0]!)
     return { relinked: found[0]!.path }
+  },
+}
+
+const stdin = (): unknown => JSON.parse(fs.readFileSync(0, 'utf8'))
+const CONTENT: Record<string, Command> = {
+  questions(vault, text, [action]) {
+    if (action !== 'save') fail('用法：questions save')
+    const file = parseConfig(text).questions
+    return { saved: saveQuestions(vault, file), file }
+  },
+  qa(vault, text, [action, file = '']) {
+    if (action !== 'set' || !file) fail('用法：qa set <文件>')
+    return { ok: true, review: setQa(vault, parseConfig(text), file, stdin()) }
+  },
+  check: (vault, text, files) => check(vault, parseConfig(text), files),
+  learn(vault, text, [action, file = '', ...args], o) {
+    const today = process.env.MINDGRAIN_TODAY ?? localToday()
+    if (action === 'list') return learn.list(vault, today)
+    if (!file) fail('请写明是哪份资料')
+    if (action === 'start') return learn.start(vault, file, stdin(), today)
+    if (action === 'add') return learn.add(vault, file, args.join(' '), today)
+    if (action === 'mark') return learn.mark(vault, parseConfig(text), file, Number(args[0]), args[1] ?? '', today, o.card)
+    if (action === 'clear') return learn.clear(vault, file, today, o.keep)
+    return fail('learn 后面应为 start、list、add、mark 或 clear')
   },
 }
 
