@@ -18,6 +18,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   send({ id: 'perm', method: 'session/request_permission', params: { options: [{ optionId: 'y', kind: 'allow_once' }, { optionId: 'n', kind: 'reject_once' }] } })
   if (text.includes('乱答')) say('我觉得还行')
   else if (text.includes('<用户的回答>')) { say('par'); say('tial\n漏了'); say('第二点') }
+  else if (text.includes('再说一遍')) say('说通了')
   else if (text.includes('追问')) { say('先说一半'); held = id; return }
   else say('讲解')
   send({ id, result: { stopReason: 'end_turn' } })

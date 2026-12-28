@@ -32,6 +32,10 @@ final class Review: ObservableObject {
     @Published var due = ""
     @Published var feedback = ""
     @Published var talking = false
+    /// 反馈说完并稍停之后才能去下一题，免得连点“提交”时直接跳走。
+    @Published var canLeave = false
+    /// 答错后有没有再说一遍或追问过。
+    @Published var followedUp = false
     @Published var error: String?
     @Published var notice: String?
     @Published var summary: JSON = [:]
@@ -46,7 +50,8 @@ final class Review: ObservableObject {
         core.onEvent = { [weak self] in self?.receive($0) }
     }
 
-    private var day: String { Date.now.formatted(.iso8601.year().month().day()) }
+    /// 本地日期，和核心那边一致。
+    private var day: String { Date.now.formatted(Date.ISO8601FormatStyle(timeZone: .current).year().month().day()) }
 
     /// 打开小窗时调用：正在答的题保留，隔天或已做完就重新取。
     func appear() {
@@ -61,6 +66,7 @@ final class Review: ObservableObject {
         stage = .loading
         (answer, followUp, feedback, due) = ("", "", "", "")
         (grade, error, notice) = (nil, nil, nil)
+        (canLeave, followedUp) = (false, false)
         do {
             vault = try await core.call("state")["vault"] as? String ?? ""
         } catch {
@@ -101,13 +107,15 @@ final class Review: ObservableObject {
     /// 运行一次会流式返回文字的请求。
     private func talk(_ method: String, _ params: JSON) {
         (error, notice) = (nil, nil)
-        talking = true
+        (talking, canLeave) = (true, false)
         Task {
             do { _ = try await core.call(method, params) } catch {
                 self.error = error.localizedDescription
                 if grade == nil { stage = .asking }
             }
             talking = false
+            try? await Task.sleep(for: .milliseconds(700))
+            canLeave = !talking
         }
     }
 
@@ -127,13 +135,13 @@ final class Review: ObservableObject {
         let text = followUp.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, !talking else { return }
         followUp = ""
-        feedback += (feedback.isEmpty ? "" : "\n\n") + "**问：\(text)**\n\n"
-        talk("ask", ["text": text])
+        feedback += (feedback.isEmpty ? "" : "\n\n") + "**我：\(text)**\n\n"
+        talk("ask", ["text": text, "retell": grade == .wrong && !followedUp])
+        followedUp = true
     }
 
     func next() {
-        guard stage == .answered else { return }
-        if talking { core.stop() }
+        guard stage == .answered, canLeave else { return }
         Task { await load() }
     }
 
@@ -144,7 +152,7 @@ final class Review: ObservableObject {
         guard let q = question else { return }
         error = nil
         Task {
-            do { show(try await core.call(grade == nil ? "grade" : "regrade", ["id": q.id, "grade": g.rawValue])) }
+            do { let own = grade == nil; show(try await core.call(own ? "grade" : "regrade", ["id": q.id, "grade": g.rawValue])); if own { canLeave = true } }
             catch { self.error = error.localizedDescription }
         }
     }

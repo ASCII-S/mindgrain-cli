@@ -107,7 +107,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         review.submit()
         await save("2-评判中")
         await wait { !review.talking }
+        await wait { review.canLeave }
         await save("3-反馈")
+        review.followUp = "就是像调用本地函数那样调用别的机器上的函数，底层的网络和编码由框架处理"
+        review.ask()
+        await save("3b-复述中")
+        await wait { review.canLeave }
+        await save("3c-复述后")
         for _ in 0..<30 where review.stage != .finished {
             if review.stage == .asking { review.set(.right); await wait { review.stage == .answered } }
             await review.load()

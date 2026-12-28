@@ -63,7 +63,7 @@ export const explainPrompt = (item: Item, doc: string) => `${COMMON}
 ${material(item, doc)}`
 
 type Emit = (event: Record<string, unknown>) => void
-type Params = { id?: string; text?: string; grade?: Grade; more?: boolean; path?: string }
+type Params = { id?: string; text?: string; grade?: Grade; more?: boolean; path?: string; retell?: boolean }
 
 export class Service {
   #emit: Emit
@@ -164,9 +164,13 @@ export class Service {
       await this.#agent.prompt(explainPrompt(item, doc), this.#stream)
       return recorded
     },
-    ask: async ({ text = '' }) => {
+    /** retell：刚才答错了，这句话可能是在用自己的话再说一遍。只反馈，不改评判。 */
+    ask: async ({ text = '', retell }) => {
       if (!text.trim()) throw new Error('问题是空的')
-      await this.#agent.prompt(`用户追问（笔记里没有的内容，要说明是笔记以外的；十行以内）：\n${text}`, this.#stream)
+      const how = retell
+        ? '用户刚才答错了，下面这句可能是用自己的话再说一遍，也可能是追问。是复述就先说“说通了”或“还差一点”，再指出最关键的一处遗漏或错误，三行以内；是追问就直接回答'
+        : '用户追问'
+      await this.#agent.prompt(`${how}（笔记里没有的内容，要说明是笔记以外的；十行以内）：\n${text}`, this.#stream)
       return {}
     },
     /** 自己评，或在 agent 不可用时手动评。 */

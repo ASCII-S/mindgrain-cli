@@ -62,22 +62,36 @@ struct ReviewView: View {
             gradeMenu("改判")
             Button("打开笔记") { review.openNote() }
         }
-        ScrollView {
-            VStack(alignment: .leading, spacing: 10) {
-                if !review.answer.isEmpty { Text(review.answer).foregroundStyle(.secondary) }
-                Text(Self.markdown(review.feedback)).lineSpacing(3)
-                if review.talking { ProgressView().controlSize(.small) }
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    if !review.answer.isEmpty { Text(review.answer).foregroundStyle(.secondary) }
+                    Text(Self.markdown(review.feedback)).lineSpacing(3)
+                    if review.talking {
+                        HStack { ProgressView().controlSize(.small); Button("停止", action: review.core.stop).buttonStyle(.link) }
+                    }
+                    Color.clear.frame(height: 1).id("end")
+                }
+                .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
             }
-            .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+            // 第一次反馈从头看；追问之后跟着最新的回复走
+            .onChange(of: review.feedback) { if review.followedUp { proxy.scrollTo("end", anchor: .bottom) } }
+            .onChange(of: review.talking) { if review.followedUp { proxy.scrollTo("end", anchor: .bottom) } }
         }
-        .defaultScrollAnchor(.top)
         errorLine
         HStack {
-            TextField("还有疑问就接着问", text: $review.followUp)
+            TextField(retell ? "用自己的话再说一遍，或接着问" : "还有疑问就接着问", text: $review.followUp)
                 .textFieldStyle(.roundedBorder).focused($focus, equals: .followUp).onSubmit(review.ask)
             if !review.followUp.isEmpty { Button("先记下", action: review.saveForLater).help("不现在弄懂，存为待解问题") }
-            Button("下一题", action: review.next).keyboardShortcut(.return, modifiers: .command).buttonStyle(.borderedProminent)
+            nextButton
         }
+    }
+
+    /// 答错后先请用户再说一遍；不强制，“下一题”只是不突出。
+    private var retell: Bool { review.grade == .wrong && !review.followedUp }
+    @ViewBuilder private var nextButton: some View {
+        let b = Button("下一题", action: review.next).keyboardShortcut(.rightArrow, modifiers: .command).help("⌘→").disabled(!review.canLeave)
+        if retell { b } else { b.buttonStyle(.borderedProminent) }
     }
 
     @ViewBuilder private var finished: some View {

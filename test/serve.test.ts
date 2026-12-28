@@ -56,6 +56,9 @@ test('常驻服务：答不上来先记下再讲解；追问可以打断；新�
   const q = (await s.call('next')).result
   assert.equal((await s.call('explain', { id: q.id })).result.recorded, 'wrong')
   assert.deepEqual(s.events.map((e) => e.event), ['graded', 'delta'])
+  await s.call('ask', { text: '就是甲', retell: true })
+  assert.equal(s.events.at(-1).text, '说通了')
+  assert.equal((await s.call('today')).result.reviewed[0].grade, 'wrong', '复述不改评判')
   s.on((e) => { if (e.text === '先说一半') s.send({ method: 'stop' }) })
   assert.deepEqual((await s.call('ask', { text: '为什么' })).result, {})
   assert.match(s.log(), /cancel/)
