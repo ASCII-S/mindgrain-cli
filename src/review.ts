@@ -42,6 +42,12 @@ export function grade(config: Config, item: Item, row: Row | undefined, g: Grade
   }
 }
 
+/** 读资料时刚讲通：不算复习过，明天开始考。 */
+export function learnt(config: Config, item: Item, today: string): Row {
+  const row = pullForward(grade(config, item, undefined, 'right', today), today)
+  return { ...row, reps: 0 }
+}
+
 /** 前置忘了：提前到明天再考，其他不变。 */
 export const pullForward = (row: Row, today: string): Row => {
   const tomorrow = dayOf(new Date(+at(today) + 864e5))
@@ -81,9 +87,9 @@ export function queue(config: Config, items: Item[], rows: Map<string, Row>, tod
   fresh.sort((a, b) => (a.item.id < b.item.id ? -1 : 1))
 
   const ids = new Set(items.map((i) => i.id))
-  const todays = [...rows.values()].filter((r) => r.last === today && ids.has(r.id))
-  const learnt = todays.filter((r) => r.reps === 1).length
-  const room = (limit: number) => fresh.slice(0, Math.max(0, limit - learnt))
+  const todays = [...rows.values()].filter((r) => r.last === today && r.reps > 0 && ids.has(r.id))
+  const introduced = todays.filter((r) => r.reps === 1).length
+  const room = (limit: number) => fresh.slice(0, Math.max(0, limit - introduced))
   if (opts.more) return { list: [...due, ...weak, ...room(config.new_per_day + EXTRA_NEW)], done: todays.length }
   return { list: [...due, ...room(config.new_per_day)].slice(0, Math.max(0, config.daily - todays.length)), done: todays.length }
 }
@@ -92,7 +98,7 @@ export function queue(config: Config, items: Item[], rows: Map<string, Row>, tod
 export function reviewedOn(items: Item[], rows: Map<string, Row>, today: string): { item: Item; row: Row }[] {
   return items.flatMap((item) => {
     const row = rows.get(item.id)
-    return row && (row.last === today || row.early === today) ? [{ item, row }] : []
+    return row && row.reps > 0 && (row.last === today || row.early === today) ? [{ item, row }] : []
   })
 }
 

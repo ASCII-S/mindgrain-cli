@@ -79,6 +79,14 @@ export function update(vault: string, rows: Map<string, Row>, row: Row, others: 
   writeAtomic(undoFile(vault), JSON.stringify({ id: row.id, before, after: row, moved }))
 }
 
+/** 登记刚学会的问题；已经有进度的不动。返回新登记的。 */
+export function enroll(vault: string, rows: Map<string, Row>, learnt: Row[]): Row[] {
+  const added = learnt.filter((r) => !rows.has(r.id))
+  for (const r of added) rows.set(r.id, r)
+  if (added.length) save(vault, rows)
+  return added
+}
+
 /** 撤回最近一题。 */
 export function undo(vault: string, rows: Map<string, Row>): string {
   if (!fs.existsSync(undoFile(vault))) throw new Error('没有可以撤回的评判')

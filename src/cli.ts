@@ -9,10 +9,10 @@ import { insideVault, writeAtomic } from './files.ts'
 import { draftConfig } from './init.ts'
 import * as learn from './learn.ts'
 import { docState, graph, notReady, setPrereqs } from './prereq.ts'
-import { loadProgress, relink, undo, update, type Row } from './progress.ts'
+import { enroll, loadProgress, relink, undo, update, type Row } from './progress.ts'
 import { setQa } from './qa.ts'
 import { capture, pending, saveQuestions } from './questions.ts'
-import { count, daysBetween, grade, GRADES, HARD_LAPSES, localToday, pullForward, queue, resolveFolder, reviewedOn, type Grade } from './review.ts'
+import { count, daysBetween, grade, GRADES, HARD_LAPSES, learnt, localToday, pullForward, queue, resolveFolder, reviewedOn, type Grade } from './review.ts'
 import { inFolder, scan } from './scan.ts'
 import { search } from './search.ts'
 
@@ -41,6 +41,7 @@ const HELP = `mindgrain：复习 Markdown 知识库
   learn mark <文件> <序号> <状态> [--card 文档]
                               状态为 explained、saved 或 dropped；全部处理完自动删除记录
   learn clear <文件> [--keep] 不读了，删除记录；--keep 把没学完的转为待解问题
+  learned <文件…>             刚学会库里已有的卡片，登记后明天开始复习
   prereq list <文件>          查看前置（含更远的）和后置
   prereq add <文件> <前置…>   把独立的知识点记为直接前置；remove 为去掉
   check <文件…>               检查重名、断链、脚注和能否复习
@@ -196,6 +197,17 @@ const REVIEW: Record<string, Command> = {
   },
 }
 
+/** 刚讲通的文档从明天开始复习，不和其他新题一起排队。 */
+function enrollDocs(vault: string, text: string, files: string[]) {
+  if (!files.length) fail('请写明学会了哪篇文档')
+  const s = open(vault, text)
+  const rows = files.flatMap((f) => {
+    const { rel } = insideVault(vault, f)
+    return (s.g.docs.get(rel) ?? fail(`${rel} 还不能复习`)).map((i) => learnt(s.config, i, s.today))
+  })
+  return { first_review: enroll(vault, s.rows, rows).map((r) => ({ path: r.path, due: r.due })) }
+}
+
 const stdin = (): unknown => JSON.parse(fs.readFileSync(0, 'utf8'))
 const CONTENT: Record<string, Command> = {
   questions(vault, text, [action]) {
@@ -207,6 +219,7 @@ const CONTENT: Record<string, Command> = {
     if (action !== 'set' || !file) fail('用法：qa set <文件>')
     return { ok: true, review: setQa(vault, parseConfig(text), file, stdin()) }
   },
+  learned: (vault, text, files) => enrollDocs(vault, text, files),
   prereq(vault, text, [action, file = '', ...others]) {
     if (action === 'add' || action === 'remove') return { file, prerequisites: setPrereqs(vault, parseConfig(text), file, others, action === 'remove') }
     if (action !== 'list' || !file) fail('用法：prereq list <文件>，或 prereq add|remove <文件> <前置…>')
@@ -226,7 +239,10 @@ const CONTENT: Record<string, Command> = {
     if (!file) fail('请写明是哪份资料')
     if (action === 'start') return learn.start(vault, file, stdin(), today)
     if (action === 'add') return learn.add(vault, file, args.join(' '), today, o.for === undefined ? undefined : Number(o.for), parseConfig(text).prereq_depth)
-    if (action === 'mark') return learn.mark(vault, parseConfig(text), file, Number(args[0]), args[1] ?? '', today, o.card)
+    if (action === 'mark') {
+      const result = learn.mark(vault, parseConfig(text), file, Number(args[0]), args[1] ?? '', today, o.card)
+      return args[1] === 'saved' ? { ...result, ...enrollDocs(vault, text, [o.card!]) } : result
+    }
     if (action === 'clear') return learn.clear(vault, file, today, o.keep)
     return fail('learn 后面应为 start、list、add、mark 或 clear')
   },

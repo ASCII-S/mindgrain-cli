@@ -92,6 +92,19 @@ test('答错是因为前置忘了：把前置提前到明天，撤回时一起�
   assert.equal(due()['K/甲.md'], '2027-01-18')
 })
 
+test('刚学会的卡片第二天就考，不占当天的量，也不覆盖已有进度', (t) => {
+  const { v, run } = vault(t, { 'K/甲.md': card(), 'K/乙.md': card('甲'), '稿.md': '资料' })
+  learn.start(v, '稿.md', ['甲'], DAY)
+  const r = run(['learn', 'mark', '稿.md', '1', 'saved', '--card', 'K/甲.md'])
+  assert.deepEqual([r.finished, r.first_review], [true, [{ path: 'K/甲.md', due: '2027-01-02' }]])
+  assert.deepEqual([run(['today']).count, run(['stats']).total.learning], [0, 1])
+  assert.equal(run(['next']).question, '乙', '前置刚学会，后置可以出')
+  const next = run(['next'], '2027-01-02')
+  assert.deepEqual([next.question, next.kind], ['甲', 'due'])
+  assert.equal(run(['record', next.id, 'right'], '2027-01-02').interval_days.before, 1)
+  assert.deepEqual(run(['learned', 'K/甲.md'], '2027-01-02').first_review, [])
+})
+
 test('读资料时可以一直往前追，弄懂后回到原来的问题，并提示该记哪些前置', (t) => {
   const { v } = vault(t, { '稿.md': '资料', 'K/一.md': card(), 'K/二.md': card(), 'K/底.md': card(), 'K/中.md': card() })
   const mark = (n: number, file: string) => learn.mark(v, CONFIG, '稿.md', n, 'saved', DAY, file) as { next?: { q: string }; suggest_prerequisites?: unknown }
