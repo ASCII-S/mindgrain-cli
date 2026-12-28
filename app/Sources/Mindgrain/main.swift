@@ -1,6 +1,5 @@
 import AppKit
 import Carbon.HIToolbox
-import ServiceManagement
 import SwiftUI
 
 /// 不抢走当前应用的焦点，但可以打字。
@@ -9,16 +8,45 @@ final class Panel: NSPanel {
     override func cancelOperation(_ sender: Any?) { orderOut(nil) }
 }
 
+enum Tab { case review, capture }
+@MainActor final class Nav: ObservableObject { @Published var tab = Tab.review }
+
+struct RootView: View {
+    @ObservedObject var nav: Nav
+    @ObservedObject var edit: Edit
+    let review: Review, capture: Capture
+    let shoot: () -> Void
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if edit.path != nil { EditView(edit: edit) } else {
+                Picker("", selection: $nav.tab) { Text("复习").tag(Tab.review); Text("提问").tag(Tab.capture) }
+                    .pickerStyle(.segmented).labelsHidden().fixedSize().padding(.top, 6)
+                switch nav.tab {
+                case .review: ReviewView(review: review, editNote: edit.open)
+                case .capture: CaptureView(capture: capture, shoot: shoot, openNote: { review.openNote($0) }, undoWrite: { _ = try await capture.core.call("undo_write") })
+                }
+            }
+        }
+        .frame(minWidth: 500, minHeight: 400)
+        .background(Color(nsColor: .windowBackgroundColor))
+    }
+}
+
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
-    private let review = Review()
-    private var panel: Panel!
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    let core = Core(), nav = Nav()
+    private(set) lazy var review = Review(core)
+    private(set) lazy var capture = Capture(core)
+    private(set) lazy var edit = Edit(core)
+    private(set) lazy var settings = Settings(core)
+    private(set) var panel: Panel!
+    private(set) var settingsWindow: NSWindow?
     private var status: NSStatusItem!
-    private var hotKey: EventHotKeyRef?
-    private let login = NSMenuItem(title: "开机时启动", action: #selector(toggleLogin), keyEquivalent: "")
+    private var hotKeys: [EventHotKeyRef?] = []
 
     func applicationDidFinishLaunching(_ n: Notification) {
-        panel = Panel(contentRect: NSRect(x: 0, y: 0, width: 520, height: 400),
+        panel = Panel(contentRect: NSRect(x: 0, y: 0, width: 580, height: 480),
                       styleMask: [.titled, .closable, .resizable, .fullSizeContentView, .nonactivatingPanel], backing: .buffered, defer: false)
         panel.title = "Mindgrain"
         panel.titleVisibility = .hidden
@@ -27,104 +55,122 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         panel.hidesOnDeactivate = false
         panel.isReleasedWhenClosed = false
-        panel.contentView = NSHostingView(rootView: ReviewView(review: review))
+        panel.contentView = NSHostingView(rootView: RootView(nav: nav, edit: edit, review: review, capture: capture, shoot: { [weak self] in self?.shoot() }))
         panel.center()
-        panel.setFrameAutosaveName("review")
+        panel.setFrameAutosaveName("main")
 
         status = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         status.button?.image = NSImage(systemSymbolName: "brain", accessibilityDescription: "Mindgrain")
         let menu = NSMenu()
-        menu.delegate = self
-        let open = NSMenuItem(title: "复习", action: #selector(toggle), keyEquivalent: "r")
-        open.keyEquivalentModifierMask = [.control, .option]
-        for i in [open, NSMenuItem(title: "更换知识库…", action: #selector(changeVault), keyEquivalent: ""), login] { i.target = self; menu.addItem(i) }
+        for (title, action, key) in [("复习", #selector(toggleReview), "r"), ("对选中的文字提问", #selector(askSelection), "q"), ("截图提问", #selector(shoot), "s"), ("待整理", #selector(showInbox), "")] {
+            let i = NSMenuItem(title: title, action: action, keyEquivalent: key)
+            i.keyEquivalentModifierMask = [.control, .option]
+            i.target = self
+            menu.addItem(i)
+        }
         menu.addItem(.separator())
-        menu.addItem(NSMenuItem(title: "退出", action: #selector(NSApplication.terminate), keyEquivalent: ""))
+        let s = NSMenuItem(title: "设置…", action: #selector(showSettings), keyEquivalent: ",")
+        s.target = self
+        menu.addItem(s)
+        menu.addItem(NSMenuItem(title: "退出 Mindgrain", action: #selector(NSApplication.terminate), keyEquivalent: "q"))
         status.menu = menu
 
-        editMenu()
-        registerHotKey()
+        mainMenu()
+        registerHotKeys()
         // 先取好题并备好 agent，呼出时不用等
         review.appear()
         if let i = CommandLine.arguments.firstIndex(of: "--snapshot"), CommandLine.arguments.count > i + 1 {
-            Task { await snapshot(to: CommandLine.arguments[i + 1]) }
-        }
+            Task { await Snapshot.run(self, to: CommandLine.arguments[i + 1]) }
+        } else if !CommandLine.arguments.contains("--hidden") && NSApp.isActive { show(.review) }
     }
 
-    func applicationWillTerminate(_ n: Notification) { review.core.quit() }
-    func applicationShouldHandleReopen(_ a: NSApplication, hasVisibleWindows: Bool) -> Bool { show(); return false }
+    func applicationWillTerminate(_ n: Notification) { core.quit() }
+    func applicationShouldHandleReopen(_ a: NSApplication, hasVisibleWindows: Bool) -> Bool { show(nav.tab); return false }
 
-    @objc func toggle() { panel.isKeyWindow ? panel.orderOut(nil) : show() }
-    private func show() {
-        review.appear()
+    func show(_ tab: Tab) {
+        nav.tab = tab
+        if tab == .review { review.appear() }
         panel.makeKeyAndOrderFront(nil)
     }
-    @objc private func changeVault() { show(); NSApp.activate(); review.chooseVault() }
+    @objc func toggleReview() { panel.isKeyWindow && nav.tab == .review ? panel.orderOut(nil) : show(.review) }
+    @objc private func showInbox() { capture.open(nil); show(.capture) }
 
-    func menuWillOpen(_ m: NSMenu) { login.state = SMAppService.mainApp.status == .enabled ? .on : .off }
-    @objc private func toggleLogin() {
-        do {
-            if SMAppService.mainApp.status == .enabled { try SMAppService.mainApp.unregister() } else { try SMAppService.mainApp.register() }
-        } catch { NSApp.activate(); NSAlert(error: error).runModal() }
+    @objc func askSelection() {
+        // 第一次用时系统会提示授权“辅助功能”
+        guard Selection.allowed else { return }
+        let source = Selection.source()
+        Task {
+            let text = await Selection.text()
+            show(.capture)
+            if let text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { await capture.add(text: text, image: nil, source: source) }
+            else { capture.open(nil); capture.error = "没有取到选中的文字，可以试试截图提问" }
+        }
     }
 
-    /// 菜单栏应用没有主菜单，要自己加上才能用复制粘贴的快捷键。
-    private func editMenu() {
-        let main = NSMenu(), item = NSMenuItem(), edit = NSMenu(title: "编辑")
-        for (t, a, k) in [("撤销", "undo:", "z"), ("重做", "redo:", "Z"), ("剪切", "cut:", "x"), ("复制", "copy:", "c"), ("粘贴", "paste:", "v"), ("全选", "selectAll:", "a"), ("关闭", "performClose:", "w")] {
-            edit.addItem(NSMenuItem(title: t, action: Selector((a)), keyEquivalent: k))
+    @objc func shoot() {
+        guard CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess() else { return }
+        let source = Selection.source(), visible = panel.isVisible
+        panel.orderOut(nil)
+        Task {
+            guard let file = await Selection.screenshot() else { if visible { show(nav.tab) }; return }
+            show(.capture)
+            await capture.add(text: nil, image: file, source: source)
         }
-        item.submenu = edit
-        main.addItem(item)
+    }
+
+    @objc func showSettings() {
+        if settingsWindow == nil {
+            let w = NSWindow(contentViewController: NSHostingController(rootView: SettingsView(settings: settings, chooseVault: { [weak self] in
+                guard let self else { return }
+                review.chooseVault { Task { await self.settings.load() } }
+            })))
+            w.title = "设置"
+            w.styleMask = [.titled, .closable]
+            w.isReleasedWhenClosed = false
+            w.center()
+            settingsWindow = w
+        }
+        NSApp.activate()
+        settingsWindow?.makeKeyAndOrderFront(nil)
+    }
+
+    private func mainMenu() {
+        let main = NSMenu()
+        func add(_ title: String, _ items: [(String, Selector, String)]) {
+            let i = NSMenuItem(), m = NSMenu(title: title)
+            for (t, a, k) in items { let x = NSMenuItem(title: t, action: a, keyEquivalent: k); if a == #selector(showSettings) { x.target = self }; m.addItem(x) }
+            i.submenu = m
+            main.addItem(i)
+        }
+        add("Mindgrain", [("设置…", #selector(showSettings), ","), ("隐藏", #selector(NSApplication.hide), "h"), ("退出 Mindgrain", #selector(NSApplication.terminate), "q")])
+        add("编辑", [("撤销", Selector(("undo:")), "z"), ("重做", Selector(("redo:")), "Z"), ("剪切", #selector(NSText.cut), "x"), ("复制", #selector(NSText.copy), "c"), ("粘贴", #selector(NSText.paste), "v"), ("全选", #selector(NSText.selectAll), "a"), ("关闭窗口", #selector(NSWindow.performClose), "w")])
         NSApp.mainMenu = main
     }
 
-    /// 全局快捷键 ⌃⌥R。用系统自带接口，不需要辅助功能权限。
-    private func registerHotKey() {
+    /// 全局快捷键 ⌃⌥R、⌃⌥Q、⌃⌥S。
+    private func registerHotKeys() {
         var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
-        InstallEventHandler(GetApplicationEventTarget(), { _, _, _ in
-            Task { @MainActor in (NSApp.delegate as? AppDelegate)?.toggle() }
+        InstallEventHandler(GetApplicationEventTarget(), { _, event, _ in
+            var id = EventHotKeyID()
+            GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID), nil, MemoryLayout<EventHotKeyID>.size, nil, &id)
+            let key = id.id
+            Task { @MainActor in
+                let d = NSApp.delegate as? AppDelegate
+                switch key { case 1: d?.toggleReview(); case 2: d?.askSelection(); default: d?.shoot() }
+            }
             return noErr
         }, 1, &spec, nil, nil)
-        let id = EventHotKeyID(signature: OSType(0x4D47_524E), id: 1)
-        let r = RegisterEventHotKey(UInt32(kVK_ANSI_R), UInt32(controlKey | optionKey), id, GetApplicationEventTarget(), 0, &hotKey)
-        if r != noErr { NSLog("快捷键 ⌃⌥R 注册失败：%d", r) }
-    }
-
-    /// 开发时检查界面：把几个阶段各存一张图，然后退出。会真的记录进度，只能对着测试用的知识库运行。
-    private func snapshot(to dir: String) async {
-        show()
-        func save(_ name: String) async {
-            try? await Task.sleep(for: .milliseconds(400))
-            guard let v = panel.contentView, let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) else { return }
-            v.cacheDisplay(in: v.bounds, to: rep)
-            try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: "\(dir)/\(name).png"))
+        for (n, key) in [kVK_ANSI_R, kVK_ANSI_Q, kVK_ANSI_S].enumerated() {
+            var ref: EventHotKeyRef?
+            let r = RegisterEventHotKey(UInt32(key), UInt32(controlKey | optionKey), EventHotKeyID(signature: OSType(0x4D47_524E), id: UInt32(n + 1)), GetApplicationEventTarget(), 0, &ref)
+            if r != noErr { NSLog("第 %d 个快捷键注册失败：%d", n + 1, r) }
+            hotKeys.append(ref)
         }
-        func wait(_ done: () -> Bool) async { for _ in 0..<250 where !done() { try? await Task.sleep(for: .milliseconds(100)) } }
-        await wait { review.stage != .loading }
-        await save("1-提问")
-        review.answer = "记不太清了，大概和性能有关"
-        review.submit()
-        await save("2-评判中")
-        await wait { !review.talking }
-        await wait { review.canLeave }
-        await save("3-反馈")
-        review.followUp = "就是像调用本地函数那样调用别的机器上的函数，底层的网络和编码由框架处理"
-        review.ask()
-        await save("3b-复述中")
-        await wait { review.canLeave }
-        await save("3c-复述后")
-        for _ in 0..<30 where review.stage != .finished {
-            if review.stage == .asking { review.set(.right); await wait { review.stage == .answered } }
-            await review.load()
-        }
-        await save("4-做完")
-        NSApp.terminate(nil)
     }
 }
 
 let app = NSApplication.shared
 let delegate = MainActor.assumeIsolated { AppDelegate() }
 app.delegate = delegate
-app.setActivationPolicy(.accessory)
+app.setActivationPolicy(.regular)
 app.run()

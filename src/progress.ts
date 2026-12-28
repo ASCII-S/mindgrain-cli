@@ -87,6 +87,13 @@ export function enroll(vault: string, rows: Map<string, Row>, learnt: Row[]): Ro
   return added
 }
 
+/** 新文档被撤回时，去掉它还没考过的登记。 */
+export function forget(vault: string, rows: Map<string, Row>, doc: string) {
+  const gone = [...rows.values()].filter((r) => r.path === doc && r.reps === 0)
+  for (const r of gone) rows.delete(r.id)
+  if (gone.length) save(vault, rows)
+}
+
 /** 撤回最近一题。 */
 export function undo(vault: string, rows: Map<string, Row>): string {
   if (!fs.existsSync(undoFile(vault))) throw new Error('没有可以撤回的评判')

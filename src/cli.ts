@@ -38,6 +38,9 @@ const HELP = `mindgrain：复习 Markdown 知识库
   learned <文件…>             刚学会库里已有的卡片，登记后明天开始复习
   prereq list <文件>          查看前置（含更远的）和后置
   prereq add <文件> <前置…>   把独立的知识点记为直接前置；remove 为去掉
+  note write <文件>           从标准输入读全文，新建或替换一篇文档；note undo 撤回最近一次
+  inbox [list|show|add|remove]
+                              待整理：在桌面应用里收集、还没写进知识库的内容
   check <文件…>               检查重名、断链、脚注和能否复习
   qa set <文件>               从标准输入读 JSON 问答，写入文档头部
 

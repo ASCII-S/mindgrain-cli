@@ -3,6 +3,8 @@ import fs from 'node:fs'
 import { createInterface } from 'node:readline'
 
 type Message = { id?: number | string; method?: string; params?: any; result?: any; error?: { message?: string } }
+export type Block = { type: 'text'; text: string } | { type: 'image'; mimeType: string; data: string }
+export type Model = { id: string; name: string }
 type Waiting = { resolve: (v: any) => void; reject: (e: Error) => void }
 
 /**
@@ -20,6 +22,10 @@ export class Agent {
   #id = 0
   #onText: ((text: string) => void) | undefined
   #stopped = false
+  #idle: NodeJS.Timeout | undefined
+  /** 建好会话后才知道 */
+  models: Model[] = []
+  images = false
 
   constructor(o: { command: string[]; cwd: string; model?: string; timeout?: number }) {
     this.#command = o.command
@@ -40,16 +46,18 @@ export class Agent {
     return this.warm()
   }
 
-  async prompt(text: string, onText: (text: string) => void = () => {}): Promise<string> {
+  async prompt(input: string | Block[], onText: (text: string) => void = () => {}): Promise<string> {
     const sessionId = await this.warm()
+    const prompt: Block[] = typeof input === 'string' ? [{ type: 'text', text: input }] : input
+    if (!this.images && prompt.some((b) => b.type === 'image')) throw new Error('这个 agent 不支持图片，请在设置里换一个')
     let all = ''
     this.#stopped = false
     this.#onText = (t) => { all += t; onText(t) }
     try {
-      const { stopReason } = await this.#call('session/prompt', { sessionId, prompt: [{ type: 'text', text }] })
+      const { stopReason } = await this.#call('session/prompt', { sessionId, prompt })
       if (stopReason !== 'end_turn' && !(stopReason === 'cancelled' && this.#stopped)) throw new Error(`agent 没有答完：${stopReason}`)
       return all
-    } finally { this.#onText = undefined }
+    } finally { this.#onText = undefined; this.#rest() }
   }
 
   /** 用户不想听完了：让 agent 停下，已收到的文字照常返回。 */
@@ -59,7 +67,14 @@ export class Agent {
     this.#send({ method: 'session/cancel', params: { sessionId: await this.#session } })
   }
 
+  /** 闲置 15 分钟就退出，下次用时再启动。 */
+  #rest() {
+    clearTimeout(this.#idle)
+    this.#idle = setTimeout(() => { if (!this.#waiting.size) this.close() }, 15 * 60_000).unref()
+  }
+
   close() {
+    clearTimeout(this.#idle)
     const child = this.#child
     this.#child = this.#session = undefined
     child?.kill()
@@ -69,10 +84,21 @@ export class Agent {
   async #open(): Promise<string> {
     if (!this.#child) {
       this.#start()
-      await this.#call('initialize', { protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: 'mindgrain', version: '0.1.0' } })
+      const init = await this.#call('initialize', { protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: 'mindgrain', version: '0.2.0' } })
+      this.images = !!init.agentCapabilities?.promptCapabilities?.image
     }
-    const { sessionId } = await this.#call('session/new', { cwd: this.#cwd, mcpServers: [] })
-    if (this.#model) await this.#call('session/set_model', { sessionId, modelId: this.#model })
+    const { sessionId, models, configOptions } = await this.#call('session/new', { cwd: this.#cwd, mcpServers: [] })
+    // 各家 agent 选模型有两种方式：models，或 configOptions 里的 model
+    const option = configOptions?.find((o: any) => o.category === 'model')
+    const flat = (o: any[] = []): any[] => o.flatMap((x) => (x.options ? flat(x.options) : [x]))
+    this.models = models?.availableModels?.map((m: any) => ({ id: m.modelId, name: m.name ?? m.modelId }))
+      ?? flat(option?.options).map((o) => ({ id: o.value, name: o.name ?? o.value }))
+    if (this.#model) {
+      if (this.models.length && !this.models.some((m) => m.id === this.#model)) throw new Error(`这个 agent 没有模型 ${this.#model}，请在设置里重新选`)
+      if (models || !option) await this.#call('session/set_model', { sessionId, modelId: this.#model })
+      else await this.#call('session/set_config_option', { sessionId, configId: option.id, value: this.#model })
+    }
+    this.#rest()
     return sessionId
   }
 

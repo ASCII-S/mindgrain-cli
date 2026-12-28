@@ -1,10 +1,13 @@
 import fs from 'node:fs'
+import path from 'node:path'
 import { check } from './check.ts'
 import { parseConfig } from './config.ts'
 import { insideVault } from './files.ts'
+import * as inbox from './inbox.ts'
 import * as learn from './learn.ts'
+import { undoNote, writeNote, type Change } from './notes.ts'
 import { docState, graph, notReady, setPrereqs } from './prereq.ts'
-import { enroll, loadProgress, relink, undo, update, type Row } from './progress.ts'
+import { enroll, forget, loadProgress, relink, undo, update, type Row } from './progress.ts'
 import { setQa } from './qa.ts'
 import { capture, pending, saveQuestions } from './questions.ts'
 import { count, daysBetween, grade, GRADES, HARD_LAPSES, learnt, localToday, pullForward, queue, resolveFolder, reviewedOn, type Grade } from './review.ts'
@@ -123,6 +126,17 @@ function enrollDocs(vault: string, text: string, files: string[]) {
   return { first_review: enroll(vault, s.rows, rows).map((r) => ({ path: r.path, due: r.due })) }
 }
 
+export function writeAndEnroll(vault: string, text: string, change: Change) {
+  const { path: rel } = writeNote(vault, change)
+  const reviewable = change.before === null && open(vault, text).g.docs.has(rel)
+  return { path: rel, ...(reviewable && enrollDocs(vault, text, [rel])) }
+}
+function undoWrite(vault: string, text: string) {
+  const r = undoNote(vault)
+  if (r.removed) forget(vault, loadProgress(vault, scan(vault, parseConfig(text)).items).rows, r.path)
+  return r
+}
+
 const stdin = (): unknown => JSON.parse(fs.readFileSync(0, 'utf8'))
 export const CONTENT: Record<string, Command> = {
   questions(vault, text, [action]) {
@@ -146,6 +160,20 @@ export const CONTENT: Record<string, Command> = {
       prerequisites: s.states(up.keys()).map((p) => ({ ...p, depth: up.get(p.path) })),
       dependents: s.states(s.g.dependents(rel)),
     }
+  },
+  /** 新建或整篇替换一篇文档；新文档能复习的话，明天开始考。 */
+  note(vault, text, [action, file = '']) {
+    if (action === 'undo') return undoWrite(vault, text)
+    if (action !== 'write' || !file) fail('用法：note write <文件>，或 note undo')
+    const abs = path.join(vault, file)
+    return writeAndEnroll(vault, text, { path: file, before: fs.existsSync(abs) ? fs.readFileSync(abs, 'utf8') : null, after: fs.readFileSync(0, 'utf8') })
+  },
+  inbox(_, __, [action = 'list', ...args]) {
+    if (action === 'list') return inbox.list()
+    if (action === 'add') return inbox.add({ text: args.join(' ') })
+    if (action === 'show') return inbox.get(args[0] ?? '')
+    if (action === 'remove') { inbox.remove(args[0] ?? ''); return { removed: args[0] } }
+    return fail('inbox 后面应为 list、add、show 或 remove')
   },
   check: (vault, text, files) => check(vault, parseConfig(text), files),
   learn(vault, text, [action, file = '', ...args], o) {

@@ -33,28 +33,34 @@ cd <知识库> && mindgrain init          # 先看配置草稿，加 --write 保
 
 ## Mac 应用
 
-菜单栏常驻的复习小窗，按 ⌃⌥R 呼出。只需要 Xcode 命令行工具：
+独立安装，核心和 Node 都打包在内。编译只需要 Xcode 命令行工具、Node 和 pnpm：
 
 ```bash
-app/build.sh --install && open ~/Applications/Mindgrain.app
+app/build.sh --install    # 装到“应用程序”
+app/build.sh --dmg        # 生成安装包 app/build/Mindgrain.dmg（没有公证）
 ```
 
-第一次打开时选择已初始化的知识库。设置在 `~/.config/mindgrain/app.yml`，可以换成任何支持 ACP 的 agent：
+| 快捷键 | 作用 |
+|---|---|
+| ⌃⌥R | 复习 |
+| ⌃⌥Q | 对选中的文字提问（首次使用要授权“辅助功能”） |
+| ⌃⌥S | 框选截图提问（首次使用要授权“录屏”） |
 
-```yaml
-vault: /path/to/vault
-agent:
-  command: [agy, acp]
-  model: gemini-helium-low   # 可不写
-```
+收下的内容先放在本机的“待整理”。聊明白后点“沉淀成卡片”，看过草稿再写进知识库，写入后可以撤回，第二天开始复习。复习时可以点“改笔记”，先看改动再写入。
 
-应用和 CLI 用同一份进度，可以混着用。
+### 更换 agent
+
+在设置里添加任何支持 [ACP](https://agentclientprotocol.com) 的 agent，填它的启动命令即可；复习、提问、写作可以各用各的 agent 和模型。设置存在 `~/.config/mindgrain/app.yml`。
+
+agent 只收到文字和截图、只返回文字，读写文件都由核心完成，所以换谁行为都一样。
 
 ## 结构
 
 - `src/commands.ts`：全部规则。CLI（`src/cli.ts`）和常驻服务（`src/serve.ts`）都调用它。
+- `src/notes.ts`：写文档的预览、写入和撤回。`src/inbox.ts`：待整理。
+- `src/agent.ts`：ACP 客户端。`src/app.ts`：应用设置。
 - `skills/`：在各个 agent 里使用时的对话方式。
-- `src/agent.ts`：ACP 客户端。`app/`：只有界面和快捷键，通过 `mindgrain serve` 使用核心。
+- `app/`：Mac 界面、快捷键、取词和截图，通过 `mindgrain serve` 使用核心。
 
 检查：`pnpm typecheck && pnpm test`
 

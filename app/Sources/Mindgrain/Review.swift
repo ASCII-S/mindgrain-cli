@@ -41,14 +41,12 @@ final class Review: ObservableObject {
     @Published var summary: JSON = [:]
     @Published var today: [JSON] = []
 
-    let core = Core()
+    let core: Core
     private var vault = ""
     private var more = false
     private var loadedOn = ""
 
-    init() {
-        core.onEvent = { [weak self] in self?.receive($0) }
-    }
+    init(_ core: Core) { self.core = core }
 
     /// 本地日期，和核心那边一致。
     private var day: String { Date.now.formatted(Date.ISO8601FormatStyle(timeZone: .current).year().month().day()) }
@@ -109,7 +107,7 @@ final class Review: ObservableObject {
         (error, notice) = (nil, nil)
         (talking, canLeave) = (true, false)
         Task {
-            do { _ = try await core.call(method, params) } catch {
+            do { _ = try await core.call(method, params, onEvent: { [weak self] in self?.receive($0) }) } catch {
                 self.error = error.localizedDescription
                 if grade == nil { stage = .asking }
             }
@@ -180,21 +178,25 @@ final class Review: ObservableObject {
     }
 
     func openNote(_ path: String? = nil) {
-        guard let path = path ?? question?.path else { return }
-        var c = URLComponents(string: "obsidian://open")!
-        c.queryItems = [URLQueryItem(name: "path", value: "\(vault)/\(path)")]
-        if let url = c.url { NSWorkspace.shared.open(url) }
+        if let path = path ?? question?.path { openInObsidian("\(vault)/\(path)") }
     }
 
-    func chooseVault() {
+    func chooseVault(_ done: @escaping () -> Void = {}) {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.message = "选择已经初始化过的知识库"
         guard panel.runModal() == .OK, let url = panel.url else { return }
         Task {
-            do { _ = try await core.call("set_vault", ["path": url.path]); await load() }
+            do { _ = try await core.call("set_vault", ["path": url.path]); await load(); done() }
             catch { self.error = error.localizedDescription }
         }
     }
+}
+
+/// 目前用 Obsidian 展示笔记。
+func openInObsidian(_ file: String) {
+    var c = URLComponents(string: "obsidian://open")!
+    c.queryItems = [URLQueryItem(name: "path", value: file)]
+    if let url = c.url { NSWorkspace.shared.open(url) }
 }

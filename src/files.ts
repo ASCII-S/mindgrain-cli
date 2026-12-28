@@ -10,7 +10,7 @@ export function writeAtomic(file: string, text: string) {
 }
 
 /** 只在本机有用的过渡文件，不进 Git。 */
-const LOCAL = ['undo.json', 'new-questions.json', 'learning/', '*.tmp']
+const LOCAL = ['undo.json', 'note-undo.json', 'new-questions.json', 'learning/', '*.tmp']
 
 export function localFile(vault: string, ...name: string[]): string {
   const dir = path.join(vault, '.mindgrain')

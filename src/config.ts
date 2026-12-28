@@ -18,6 +18,8 @@ export type Config = {
   questions: string
   /** 读资料时最多往前追几层前置知识；不写就不限 */
   prereq_depth?: number
+  /** 写文档的规则在哪篇文档，起草卡片时交给 agent */
+  guide?: string
 }
 
 export const CONFIG_PATH = path.join('.mindgrain', 'config.yml')
@@ -35,7 +37,7 @@ export function parseConfig(text: string): Config {
   if (typeof raw !== 'object' || Array.isArray(raw)) throw new Error('配置应为键值形式')
   const c = { ...DEFAULTS, ...raw } as Config
   const bad = (msg: string): never => { throw new Error(`配置有误：${msg}`) }
-  for (const k of Object.keys(raw as object)) if (!(k in DEFAULTS) && k !== 'card' && k !== 'prereq_depth') bad(`不认识的字段 ${k}`)
+  for (const k of Object.keys(raw as object)) if (!(k in DEFAULTS) && k !== 'card' && k !== 'prereq_depth' && k !== 'guide') bad(`不认识的字段 ${k}`)
   if (!isCount(c.daily) || c.daily < 1) bad('daily 应为正整数')
   if (!isCount(c.new_per_day)) bad('new_per_day 应为不小于 0 的整数')
   if (typeof c.retention !== 'number' || c.retention < 0.7 || c.retention > 0.97) bad('retention 应在 0.7 到 0.97 之间')
@@ -44,7 +46,9 @@ export function parseConfig(text: string): Config {
   if (!isStrings(c.exclude)) bad('exclude 应为文件夹列表')
   if (!Array.isArray(c.skip) || !c.skip.every(isMeta)) bad('skip 应为元数据条件列表，例如 [{doc: map}]')
   if (c.prereq_depth !== undefined && (!isCount(c.prereq_depth) || c.prereq_depth < 1)) bad('prereq_depth 应为正整数；不限层数就删掉这一项')
-  if (typeof c.questions !== 'string' || !c.questions.endsWith('.md') || path.isAbsolute(c.questions) || c.questions.split(/[\\/]/).includes('..')) {
+  const isDoc = (v: unknown) => typeof v === 'string' && v.endsWith('.md') && !path.isAbsolute(v) && !v.split(/[\\/]/).includes('..')
+  if (c.guide !== undefined && !isDoc(c.guide)) bad('guide 应为库内的 Markdown 文件，例如 BUILDING.md')
+  if (!isDoc(c.questions)) {
     bad('questions 应为库内的 Markdown 文件，例如 _inbox/_inbox.md')
   }
   if (c.card !== undefined) {

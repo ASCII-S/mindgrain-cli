@@ -17,7 +17,7 @@ function start(t: TestContext, command = [process.execPath, path.resolve('test/f
   fs.writeFileSync(log, '')
   fs.writeFileSync(path.join(vault, '.mindgrain/config.yml'), 'card: {match: {doc: card}, question: filename}\n')
   for (const q of ['甲是什么', '乙是什么', '丙是什么']) fs.writeFileSync(path.join(vault, `${q}.md`), `---\ndoc: card\n---\n${q}的答案\n`)
-  fs.writeFileSync(path.join(home, 'app.yml'), stringify({ vault, agent: { command, model: 'fast' } }))
+  fs.writeFileSync(path.join(home, 'app.yml'), stringify({ vault, agents: [{ id: 'fake', name: '假', command }], use: Object.fromEntries(['review', 'ask', 'write'].map((r) => [r, { agent: 'fake', model: 'fast' }])) }))
   const child = spawn(process.execPath, [cli, 'serve'], { env: { ...process.env, MINDGRAIN_HOME: home, FAKE_LOG: log, MINDGRAIN_TODAY: '2027-01-01' }, stdio: ['pipe', 'pipe', 'inherit'] })
   t.after(() => { child.kill(); fs.rmSync(root, { recursive: true, force: true }) })
   const events: any[] = [], waiting = new Map<number, (m: any) => void>()
@@ -27,7 +27,7 @@ function start(t: TestContext, command = [process.execPath, path.resolve('test/f
     if (m.event) { events.push(m); onEvent(m) } else waiting.get(m.id)?.(m)
   })
   const call = (method: string, params = {}) => new Promise<any>((r) => { waiting.set(++n, r); child.stdin.write(`${JSON.stringify({ id: n, method, params })}\n`) })
-  return { call, events, vault, child, log: () => fs.readFileSync(log, 'utf8'), on: (f: typeof onEvent) => { onEvent = f }, send: (m: object) => child.stdin.write(`${JSON.stringify(m)}\n`) }
+  return { call, events, vault, home, root, child, log: () => fs.readFileSync(log, 'utf8'), on: (f: typeof onEvent) => { onEvent = f }, send: (m: object) => child.stdin.write(`${JSON.stringify(m)}\n`) }
 }
 
 test('评判标准与复习 skill 是同一份', () => {
@@ -77,4 +77,68 @@ test('常驻服务：agent 评不出、退出或启动不了时不记录，可�
   const p = (await none.call('next')).result
   assert.match((await none.call('answer', { id: p.id, text: 'x' })).error, /启动不了/)
   assert.equal((await none.call('grade', { id: p.id, grade: 'right' })).result.recorded, 'right')
+})
+
+test('收集：立刻保存在本机；追问沿用会话；起草、修改、确认后才写入，并能撤回', async (t) => {
+  const s = start(t)
+  fs.mkdirSync(path.join(s.vault, 'A'))
+  fs.writeFileSync(path.join(s.vault, 'A/戊是什么.md'), '---\ndoc: card\n---\n戊\n')
+  fs.writeFileSync(path.join(s.vault, 'RULES.md'), '规则')
+  fs.appendFileSync(path.join(s.vault, '.mindgrain/config.yml'), 'guide: RULES.md\n')
+  const png = path.join(s.root, 'x.png')
+  fs.writeFileSync(png, 'png')
+  const c = (await s.call('capture_new', { text: ' 丁 ', image: png, source: { app: 'Safari', url: 'https://x' } })).result
+  assert.equal(c.text, '丁')
+  assert.ok(fs.existsSync(path.join(s.home, 'inbox', `${c.id}.json`)) && fs.existsSync(c.image))
+  assert.match((await s.call('capture_new', { text: ' ' })).error, /没有可以收下/)
+  assert.equal((await s.call('capture_ask', { id: c.id, text: '这是什么' })).result.talk.at(-1).text, '这是丁')
+  assert.equal((await s.call('capture_ask', { id: c.id, text: '再问' })).result.talk.at(-1).text, '同一会话')
+  assert.equal(s.log().match(/image image\/png/g)!.length, 1, '图片只在新会话里发一次')
+
+  const d = (await s.call('draft', { id: c.id })).result
+  assert.deepEqual([d.title, d.folder], ['丁 是什么', 'A'])
+  assert.match(d.text, /doc: card/)
+  assert.match(d.text, /prerequisites: null/, 'agent 不能自己填前置')
+  assert.match(d.text, /按规则/)
+  assert.equal((await s.call('draft', { id: c.id, draft: d, text: '短一点' })).result.folder, 'A', '文件夹不存在时沿用上一稿')
+  const target = path.join(s.vault, 'A/丁 是什么.md')
+  assert.equal(fs.existsSync(target), false)
+  assert.match((await s.call('write', { draft: { ...d, title: '戊是什么' } })).error, /同名/)
+  assert.match((await s.call('write', { change: { path: '../x.md', before: null, after: 'x' } })).error, /不能写到/)
+  const w = (await s.call('write', { draft: d, id: c.id })).result
+  assert.deepEqual(w.first_review, [{ path: 'A/丁 是什么.md', due: '2027-01-02' }])
+  assert.equal((await s.call('capture_list')).result.items.length, 0)
+  assert.equal(fs.existsSync(c.image), false)
+  assert.equal((await s.call('undo_write')).result.removed, true)
+  const back = (await s.call('capture_list')).result.items
+  assert.deepEqual([back.length, back[0].talk.length, fs.existsSync(back[0].image)], [1, 4, true], '撤回后收集和对话都在')
+  assert.equal(fs.existsSync(target), false)
+  assert.doesNotMatch(fs.readFileSync(path.join(s.vault, '.mindgrain/progress.jsonl'), 'utf8'), /丁/)
+
+  const e = (await s.call('edit', { path: '甲是什么.md', text: '改好点' })).result
+  assert.deepEqual(e.diff.filter((l: any) => l.kind === 'add' || l.kind === 'del').map((l: any) => [l.kind, l.text]), [['del', '甲是什么的答案'], ['add', '更好的答案']])
+  const file = path.join(s.vault, '甲是什么.md'), old = fs.readFileSync(file, 'utf8')
+  assert.equal(old, e.change.before)
+  await s.call('write', { change: e.change })
+  assert.match(fs.readFileSync(file, 'utf8'), /更好的答案/)
+  await s.call('undo_write')
+  assert.equal(fs.readFileSync(file, 'utf8'), old)
+  assert.match((await s.call('edit', { path: '甲是什么.md', text: '对不上' })).error, /对不上原文/)
+  fs.appendFileSync(file, '别处改的\n')
+  assert.match((await s.call('write', { change: e.change })).error, /又变过/)
+})
+
+test('设置：agent 可以替换和试连；没有的模型会报错；正在评判时不影响收集', async (t) => {
+  const s = start(t)
+  const old = (await s.call('settings')).result
+  const tried = (await s.call('try_agent', { agent: 'fake' })).result
+  assert.deepEqual(tried, { models: [{ id: 'fast', name: '快' }, { id: 'good', name: '好' }], images: true })
+  assert.match((await s.call('save_settings', { settings: { ...old, use: { ...old.use, ask: { agent: '没有' } } } })).error, /不存在/)
+  await s.call('save_settings', { settings: { ...old, use: { ...old.use, review: { agent: 'fake', model: '没有' }, ask: { agent: 'fake', model: 'good' } } } })
+  const q = (await s.call('next')).result
+  assert.match((await s.call('answer', { id: q.id, text: 'x' })).error, /没有模型/)
+  const c = (await s.call('capture_new', { text: '丁' })).result
+  await s.call('capture_ask', { id: c.id, text: '这是什么' })
+  assert.match(s.log(), /model good/)
+  assert.equal((await s.call('settings')).result.vault, s.vault)
 })

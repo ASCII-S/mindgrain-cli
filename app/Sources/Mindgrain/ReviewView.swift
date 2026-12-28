@@ -2,6 +2,7 @@ import SwiftUI
 
 struct ReviewView: View {
     @ObservedObject var review: Review
+    let editNote: (String) -> Void
     @FocusState private var focus: Field?
     enum Field { case answer, followUp }
 
@@ -16,8 +17,7 @@ struct ReviewView: View {
             }
         }
         .padding(20)
-        .frame(minWidth: 460, maxWidth: .infinity, minHeight: 320, maxHeight: .infinity, alignment: .topLeading)
-        .background(Color(nsColor: .windowBackgroundColor))
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .onChange(of: review.stage) { _, s in focus = s == .asking ? .answer : s == .answered ? .followUp : nil }
     }
 
@@ -60,7 +60,8 @@ struct ReviewView: View {
             Text(review.due).foregroundStyle(.secondary)
             Spacer()
             gradeMenu("改判")
-            Button("打开笔记") { review.openNote() }
+            Button("改笔记") { if let p = review.question?.path { editNote(p) } }
+            Button("打开") { review.openNote() }.help("在 Obsidian 里打开")
         }
         ScrollViewReader { proxy in
             ScrollView {
@@ -68,7 +69,7 @@ struct ReviewView: View {
                     if !review.answer.isEmpty { Text(review.answer).foregroundStyle(.secondary) }
                     Text(Self.markdown(review.feedback)).lineSpacing(3)
                     if review.talking {
-                        HStack { ProgressView().controlSize(.small); Button("停止", action: review.core.stop).buttonStyle(.link) }
+                        HStack { ProgressView().controlSize(.small); Button("停止") { review.core.stop("review") }.buttonStyle(.link) }
                     }
                     Color.clear.frame(height: 1).id("end")
                 }
@@ -129,7 +130,7 @@ struct ReviewView: View {
         Text("选择知识库").font(.title3.weight(.semibold))
         Text("需要是已经用 mindgrain init 初始化过的文件夹。").foregroundStyle(.secondary)
         errorLine
-        Button("选择文件夹", action: review.chooseVault).buttonStyle(.borderedProminent)
+        Button("选择文件夹", action: { review.chooseVault() }).buttonStyle(.borderedProminent)
     }
 
     @ViewBuilder private var failed: some View {
