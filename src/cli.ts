@@ -157,7 +157,7 @@ const REVIEW: Record<string, Command> = {
   search: (vault, _, words) => search(vault, words),
   capture(vault, text, words, o) {
     const s = open(vault, text)
-    return { captured: capture(vault, words.join(' '), s.today, o.from && s.find(o.from).path) }
+    return { captured: capture(vault, s.config.questions, words.join(' '), s.today, o.from && s.find(o.from).path), file: s.config.questions }
   },
   relink(vault, text, [id = '', file = '']) {
     const s = open(vault, text)

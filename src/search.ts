@@ -25,15 +25,34 @@ export function search(vault: string, words: string[], limit = 8): Hit[] {
     .slice(0, limit).map(({ score: _, ...hit }) => hit)
 }
 
-/** 登记库里没有答案的新问题。已登记过的不重复写。 */
-export function capture(vault: string, question: string, today: string, from?: string): boolean {
+const SECTION = '待解问题'
+
+/** 把库里没有答案的新问题加到“待解问题”一节末尾，其他内容不动。已登记过的不重复写。 */
+export function capture(vault: string, target: string, question: string, today: string, from?: string): boolean {
   const q = question.replace(/\s+/g, ' ').trim()
   if (!q) throw new Error('问题不能为空')
-  const file = path.join(vault, '.mindgrain', 'questions.md')
-  const old = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '# 待解问题\n\n复习时冒出、库里还没有答案的问题。\n\n'
-  if (old.split('\n').some((l) => l.replace(/^- \[.\] /, '').split('（记于')[0] === q)) return false
+  const file = path.join(vault, target)
+  let text = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : ''
+  const eol = text.includes('\r\n') ? '\r\n' : '\n'
+  const locate = () => {
+    const { body } = parseDoc(text)
+    const all = headings(body)
+    const i = all.findIndex((h) => h.title === SECTION)
+    if (i < 0) return null
+    const offset = text.length - body.length
+    const next = all.slice(i + 1).find((h) => h.level <= all[i]!.level)
+    return { start: offset + all[i]!.end, end: next ? offset + next.start : text.length }
+  }
+  if (!locate()) text = `${text.trimEnd()}${text.trim() ? eol + eol : ''}# ${SECTION}${eol}`
+  const { start, end } = locate()!
+  const old = text.slice(start, end)
+  const plain = (l: string) => l.trim().replace(/^[-*] (\[.\] )?/, '').replace(/（\d{4}-\d{2}-\d{2}.*）$/, '')
+  if (old.split(/\r?\n/).some((l) => plain(l) === q)) return false
   const source = from ? `，来自 [[${path.basename(from, '.md')}]]` : ''
+  const kept = old.trimEnd()
+  const after = text.slice(end)
+  text = text.slice(0, start).trimEnd() + eol + (kept || eol.repeat(1)) + (kept ? eol : '') + `- ${q}（${today}${source}）${eol}` + (after && eol + after)
   fs.mkdirSync(path.dirname(file), { recursive: true })
-  writeAtomic(file, `${old}${old.endsWith('\n') ? '' : '\n'}- [ ] ${q}（记于 ${today}${source}）\n`)
+  writeAtomic(file, text)
   return true
 }

@@ -14,11 +14,14 @@ export type Config = {
   /** 元数据符合任一条就不出题，例如目录 */
   skip: Meta[]
   card?: CardRule
+  /** 复习时冒出的新问题记到哪篇文档的“待解问题”一节 */
+  questions: string
 }
 
 export const CONFIG_PATH = path.join('.mindgrain', 'config.yml')
 export const DEFAULTS: Config = {
   daily: 20, new_per_day: 5, retention: 0.9, max_interval: 180, include: ['.'], exclude: [], skip: [],
+  questions: '.mindgrain/questions.md',
 }
 
 const isMeta = (v: unknown): v is Meta => typeof v === 'object' && v !== null && !Array.isArray(v) && Object.keys(v).length > 0
@@ -38,6 +41,9 @@ export function parseConfig(text: string): Config {
   if (!isStrings(c.include) || !c.include.length) bad('include 应为文件夹列表')
   if (!isStrings(c.exclude)) bad('exclude 应为文件夹列表')
   if (!Array.isArray(c.skip) || !c.skip.every(isMeta)) bad('skip 应为元数据条件列表，例如 [{doc: map}]')
+  if (typeof c.questions !== 'string' || !c.questions.endsWith('.md') || path.isAbsolute(c.questions) || c.questions.split(/[\\/]/).includes('..')) {
+    bad('questions 应为库内的 Markdown 文件，例如 _inbox/_inbox.md')
+  }
   if (c.card !== undefined) {
     const { match, question, ...rest } = c.card ?? {}
     if (!isMeta(match)) bad('card.match 应为元数据条件，例如 {doc: card}')

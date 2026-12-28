@@ -4,10 +4,11 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { test, type TestContext } from 'node:test'
-import { DEFAULTS } from '../src/config.ts'
+import { DEFAULTS, parseConfig } from '../src/config.ts'
 import type { Row } from '../src/progress.ts'
 import { daysBetween, grade, queue, resolveFolder, type Grade } from '../src/review.ts'
 import type { Item } from '../src/scan.ts'
+import { capture } from '../src/search.ts'
 
 const item = (id: string, p = `A/${id}.md`): Item => ({ id, path: p, question: id, from: 'card', hash: id })
 const plus = (day: string, n: number) => new Date(Date.parse(`${day}T00:00:00Z`) + n * 864e5).toISOString().slice(0, 10)
@@ -169,5 +170,19 @@ test('搜索按命中排序；新问题只登记一次', (t) => {
   assert.deepEqual(run('search', '不存在的词'), [])
   assert.equal(run('capture', '为什么要代理？').captured, true)
   assert.equal(run('capture', '为什么要代理？').captured, false)
-  assert.match(fs.readFileSync(path.join(v, '.mindgrain/questions.md'), 'utf8'), /- \[ \] 为什么要代理？（记于 2027-01-01）/)
+  assert.equal(fs.readFileSync(path.join(v, '.mindgrain/questions.md'), 'utf8'), '# 待解问题\n\n- 为什么要代理？（2027-01-01）\n')
+})
+
+test('新问题可以记到已有笔记的“待解问题”一节，其他内容不变', (t) => {
+  const { v } = vault(t)
+  const head = '---\ndoc: map\n---\n\n# 大纲\n\n- [[一]]\n\n# 待解问题\n\n- 旧问题。\n'
+  const file = path.join(v, 'box.md')
+  for (const tail of ['', '\n# 其他\n\n正文\n']) {
+    fs.writeFileSync(file, head + tail)
+    assert.equal(capture(v, 'box.md', '新问题？', START, 'A/一.md'), true)
+    assert.equal(fs.readFileSync(file, 'utf8'), `${head}- 新问题？（${START}，来自 [[一]]）\n${tail}`)
+    assert.equal(capture(v, 'box.md', '旧问题。', START), false)
+    assert.equal(capture(v, 'box.md', '新问题？', START), false)
+  }
+  assert.throws(() => parseConfig('questions: ../x.md'), /questions/)
 })
