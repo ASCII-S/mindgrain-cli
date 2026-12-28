@@ -28,7 +28,8 @@ cat > "$app/Contents/Info.plist" <<'P'
 <key>CFBundleExecutable</key><string>Mindgrain</string>
 <key>CFBundleIconFile</key><string>Mindgrain</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>0.2.0</string>
+<key>CFBundleShortVersionString</key><string>0.3.0</string>
+<key>LSUIElement</key><true/>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>NSDocumentsFolderUsageDescription</key><string>读取和写入你选择的知识库</string>
 </dict></plist>

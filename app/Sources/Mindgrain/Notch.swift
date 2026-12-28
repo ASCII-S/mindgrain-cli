@@ -1,0 +1,159 @@
+import AppKit
+import SwiftUI
+
+/// 停在刘海位置的窗口。不抢走当前应用的焦点，展开后可以打字。
+final class NotchPanel: NSPanel {
+    var onCancel: () -> Void = {}
+    override var canBecomeKey: Bool { true }
+    override func cancelOperation(_ sender: Any?) { onCancel() }
+    /// 默认会被挤到菜单栏下面。
+    override func constrainFrameRect(_ r: NSRect, to screen: NSScreen?) -> NSRect { r }
+
+    init() {
+        super.init(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        level = NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue + 2)
+        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
+        backgroundColor = .clear
+        isOpaque = false
+        hasShadow = false
+        hidesOnDeactivate = false
+        isReleasedWhenClosed = false
+        appearance = NSAppearance(named: .darkAqua)
+    }
+}
+
+enum Tab { case review, capture }
+
+@MainActor
+final class Nav: ObservableObject {
+    @Published var tab = Tab.review
+    @Published var expanded = false
+    /// 固定后点别处不收回
+    @Published var pinned = false
+    @Published var hover = false
+    /// 收起期间 AI 答完了，还没看
+    @Published var unread = false
+    /// 当前屏幕的刘海；没有刘海时宽度为 0
+    @Published var notch = CGSize(width: 0, height: 24)
+
+    static let wing: CGFloat = 38, open = CGSize(width: 620, height: 520), margin: CGFloat = 30
+    var closed: CGSize { CGSize(width: notch.width + Self.wing * 2 + 12, height: notch.height) }
+
+    func measure(_ s: NSScreen) {
+        let left = s.auxiliaryTopLeftArea?.width ?? 0, right = s.auxiliaryTopRightArea?.width ?? 0
+        let has = s.safeAreaInsets.top > 0 && left > 0
+        notch = CGSize(width: has ? s.frame.width - left - right : 0, height: has ? s.safeAreaInsets.top : max(24, s.frame.maxY - s.visibleFrame.maxY))
+    }
+}
+
+/// 上边贴着屏幕、向外圆滑过渡，下边是圆角。
+struct NotchShape: Shape {
+    var top: CGFloat, bottom: CGFloat
+    var animatableData: AnimatablePair<CGFloat, CGFloat> {
+        get { .init(top, bottom) }
+        set { (top, bottom) = (newValue.first, newValue.second) }
+    }
+    func path(in r: CGRect) -> Path {
+        var p = Path()
+        p.move(to: CGPoint(x: r.minX, y: r.minY))
+        p.addQuadCurve(to: CGPoint(x: r.minX + top, y: r.minY + top), control: CGPoint(x: r.minX + top, y: r.minY))
+        p.addLine(to: CGPoint(x: r.minX + top, y: r.maxY - bottom))
+        p.addQuadCurve(to: CGPoint(x: r.minX + top + bottom, y: r.maxY), control: CGPoint(x: r.minX + top, y: r.maxY))
+        p.addLine(to: CGPoint(x: r.maxX - top - bottom, y: r.maxY))
+        p.addQuadCurve(to: CGPoint(x: r.maxX - top, y: r.maxY - bottom), control: CGPoint(x: r.maxX - top, y: r.maxY))
+        p.addLine(to: CGPoint(x: r.maxX - top, y: r.minY + top))
+        p.addQuadCurve(to: CGPoint(x: r.maxX, y: r.minY), control: CGPoint(x: r.maxX - top, y: r.minY))
+        p.closeSubpath()
+        return p
+    }
+}
+
+struct RootView: View {
+    @ObservedObject var nav: Nav
+    @ObservedObject var edit: Edit
+    @ObservedObject var review: Review
+    @ObservedObject var capture: Capture
+    let act: (Action) -> Void
+    enum Action { case expand, collapse, shoot, settings, quit }
+
+    private var busy: Bool { review.talking || capture.asked != nil || capture.drafting || edit.busy }
+
+    var body: some View {
+        let size = nav.expanded ? Nav.open : CGSize(width: nav.closed.width, height: nav.closed.height + (nav.hover ? 5 : 0))
+        VStack(spacing: 0) {
+            if nav.expanded {
+                header.frame(height: nav.notch.height)
+                content.transition(.opacity)
+            } else { wings.frame(height: size.height) }
+        }
+        .frame(width: size.width, height: size.height, alignment: .top)
+        .background(.black)
+        .clipShape(NotchShape(top: nav.expanded ? 12 : 6, bottom: nav.expanded ? 26 : 12))
+        .shadow(color: .black.opacity(nav.expanded ? 0.45 : 0), radius: 14, y: 6)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .onChange(of: busy) { _, now in if !now && !nav.expanded { nav.unread = true } }
+    }
+
+    private var wings: some View {
+        HStack(spacing: 0) {
+            Group {
+                if busy { ProgressView().controlSize(.small).scaleEffect(0.8) }
+                else { Image(systemName: "brain").font(.system(size: 13, weight: .medium)).foregroundStyle(.white.opacity(0.85)) }
+            }
+            .frame(width: Nav.wing)
+            Spacer(minLength: nav.notch.width)
+            Group {
+                if nav.unread { Circle().fill(.green).frame(width: 7, height: 7) }
+                else if let n = review.remaining { Text("\(n)").font(.system(size: 12, weight: .semibold, design: .rounded)).monospacedDigit().foregroundStyle(.white.opacity(0.85)) }
+                else if review.stage == .finished { Image(systemName: "checkmark").font(.system(size: 11, weight: .semibold)).foregroundStyle(.white.opacity(0.45)) }
+            }
+            .frame(width: Nav.wing)
+        }
+        .padding(.horizontal, 6)
+        .contentShape(Rectangle())
+        .onHover { h in withAnimation(.easeOut(duration: 0.15)) { nav.hover = h } }
+        .onTapGesture { act(.expand) }
+        .contextMenu {
+            Button("设置…") { act(.settings) }
+            Button("退出 Mindgrain") { act(.quit) }
+        }
+        .help("点击展开。⌃⌥R 复习，⌃⌥Q 对选中的文字提问，⌃⌥S 截图提问")
+    }
+
+    /// 标签和按钮分在刘海两侧，中间留空。
+    private var header: some View {
+        HStack(spacing: 4) {
+            tab("复习", .review)
+            tab("提问", .capture)
+            Spacer(minLength: nav.notch.width + 16)
+            icon(nav.pinned ? "pin.fill" : "pin", nav.pinned ? "取消固定" : "固定，点别处也不收回") { nav.pinned.toggle() }
+            icon("gearshape", "设置") { act(.settings) }
+            icon("chevron.up", "收回（Esc）") { act(.collapse) }
+        }
+        .padding(.horizontal, 28)
+    }
+    private func tab(_ name: String, _ t: Tab) -> some View {
+        let on = nav.tab == t && edit.path == nil
+        return Button { edit.open(nil); nav.tab = t } label: {
+            Text(name).font(.system(size: 12, weight: on ? .semibold : .regular)).foregroundStyle(.white.opacity(on ? 1 : 0.55))
+                .padding(.horizontal, 10).padding(.vertical, 4).background(.white.opacity(on ? 0.16 : 0), in: Capsule()).contentShape(Capsule())
+        }
+        .buttonStyle(.plain).disabled(edit.busy)
+    }
+    private func icon(_ name: String, _ help: String, _ run: @escaping () -> Void) -> some View {
+        Button(action: run) { Image(systemName: name).font(.system(size: 12)).foregroundStyle(.white.opacity(0.7)).frame(width: 24, height: 24).contentShape(Rectangle()) }
+            .buttonStyle(.plain).help(help)
+    }
+
+    @ViewBuilder private var content: some View {
+        Group {
+            if edit.path != nil { EditView(edit: edit) } else {
+                switch nav.tab {
+                case .review: ReviewView(review: review, editNote: edit.open)
+                case .capture: CaptureView(capture: capture, shoot: { act(.shoot) }, openNote: { review.openNote($0) }, undoWrite: { _ = try await capture.core.call("undo_write") })
+                }
+            }
+        }
+        .padding(.horizontal, 12)
+    }
+}

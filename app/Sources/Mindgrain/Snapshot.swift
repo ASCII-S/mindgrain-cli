@@ -4,20 +4,26 @@ import AppKit
 @MainActor
 enum Snapshot {
     static func run(_ d: AppDelegate, to dir: String) async {
-        func save(_ name: String, _ w: NSWindow? = nil) async {
-            try? await Task.sleep(for: .milliseconds(400))
+        func save(_ name: String, _ w: NSWindow? = nil, after ms: Int = 600) async {
+            try? await Task.sleep(for: .milliseconds(ms))
             guard let v = (w ?? d.panel).contentView, let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) else { return }
             v.cacheDisplay(in: v.bounds, to: rep)
             try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: "\(dir)/\(name).png"))
         }
         func wait(_ done: () -> Bool) async { for _ in 0..<300 where !done() { try? await Task.sleep(for: .milliseconds(100)) } }
         let c = d.capture, r = d.review
+        await wait { r.stage == .asking }
+        await save("0-收起")
         d.showSettings()
         await wait { d.settings.models["agy"] != nil }
         await save("1-设置", d.settingsWindow)
         d.settingsWindow?.close()
 
+        d.nav.pinned = true
+        d.collapse()
+        try? await Task.sleep(for: .milliseconds(600))
         d.show(.review)
+        await save("1b-展开中", after: 110)
         await wait { r.stage == .asking }
         r.giveUp()
         await wait { r.canLeave }

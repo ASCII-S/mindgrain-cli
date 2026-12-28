@@ -18,7 +18,7 @@ struct ReviewView: View {
         }
         .padding(20)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .onChange(of: review.stage) { _, s in focus = s == .asking ? .answer : s == .answered ? .followUp : nil }
+        .onChange(of: review.stage, initial: true) { _, s in focus = s == .asking ? .answer : s == .answered ? .followUp : nil }
     }
 
     @ViewBuilder private var card: some View {

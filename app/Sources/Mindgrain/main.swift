@@ -2,37 +2,6 @@ import AppKit
 import Carbon.HIToolbox
 import SwiftUI
 
-/// 不抢走当前应用的焦点，但可以打字。
-final class Panel: NSPanel {
-    override var canBecomeKey: Bool { true }
-    override func cancelOperation(_ sender: Any?) { orderOut(nil) }
-}
-
-enum Tab { case review, capture }
-@MainActor final class Nav: ObservableObject { @Published var tab = Tab.review }
-
-struct RootView: View {
-    @ObservedObject var nav: Nav
-    @ObservedObject var edit: Edit
-    let review: Review, capture: Capture
-    let shoot: () -> Void
-
-    var body: some View {
-        VStack(spacing: 0) {
-            if edit.path != nil { EditView(edit: edit) } else {
-                Picker("", selection: $nav.tab) { Text("复习").tag(Tab.review); Text("提问").tag(Tab.capture) }
-                    .pickerStyle(.segmented).labelsHidden().fixedSize().padding(.top, 6)
-                switch nav.tab {
-                case .review: ReviewView(review: review, editNote: edit.open)
-                case .capture: CaptureView(capture: capture, shoot: shoot, openNote: { review.openNote($0) }, undoWrite: { _ = try await capture.core.call("undo_write") })
-                }
-            }
-        }
-        .frame(minWidth: 500, minHeight: 400)
-        .background(Color(nsColor: .windowBackgroundColor))
-    }
-}
-
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     let core = Core(), nav = Nav()
@@ -40,40 +9,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private(set) lazy var capture = Capture(core)
     private(set) lazy var edit = Edit(core)
     private(set) lazy var settings = Settings(core)
-    private(set) var panel: Panel!
+    private(set) var panel: NotchPanel!
     private(set) var settingsWindow: NSWindow?
-    private var status: NSStatusItem!
     private var hotKeys: [EventHotKeyRef?] = []
+    private var opening = false
 
     func applicationDidFinishLaunching(_ n: Notification) {
-        panel = Panel(contentRect: NSRect(x: 0, y: 0, width: 580, height: 480),
-                      styleMask: [.titled, .closable, .resizable, .fullSizeContentView, .nonactivatingPanel], backing: .buffered, defer: false)
-        panel.title = "Mindgrain"
-        panel.titleVisibility = .hidden
-        panel.titlebarAppearsTransparent = true
-        panel.level = .floating
-        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-        panel.hidesOnDeactivate = false
-        panel.isReleasedWhenClosed = false
-        panel.contentView = NSHostingView(rootView: RootView(nav: nav, edit: edit, review: review, capture: capture, shoot: { [weak self] in self?.shoot() }))
-        panel.center()
-        panel.setFrameAutosaveName("main")
-
-        status = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        status.button?.image = NSImage(systemSymbolName: "brain", accessibilityDescription: "Mindgrain")
-        let menu = NSMenu()
-        for (title, action, key) in [("复习", #selector(toggleReview), "r"), ("对选中的文字提问", #selector(askSelection), "q"), ("截图提问", #selector(shoot), "s"), ("待整理", #selector(showInbox), "")] {
-            let i = NSMenuItem(title: title, action: action, keyEquivalent: key)
-            i.keyEquivalentModifierMask = [.control, .option]
-            i.target = self
-            menu.addItem(i)
+        panel = NotchPanel()
+        panel.onCancel = { [weak self] in self?.collapse() }
+        panel.contentView = NSHostingView(rootView: RootView(nav: nav, edit: edit, review: review, capture: capture) { [weak self] in
+            guard let self else { return }
+            switch $0 {
+            case .expand: show(nav.tab)
+            case .collapse: collapse()
+            case .shoot: shoot()
+            case .settings: showSettings()
+            case .quit: NSApp.terminate(nil)
+            }
+        })
+        place(expanded: false)
+        panel.orderFrontRegardless()
+        // 要让出屏幕时收回，例如跳到 Obsidian
+        review.leave = { [weak self] in if self?.nav.pinned == false { self?.collapse() } }
+        // 点别的软件就收回；只看有没有点击，不读取内容
+        NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
+            MainActor.assumeIsolated { if let self, self.nav.expanded, !self.nav.pinned { self.collapse() } }
         }
-        menu.addItem(.separator())
-        let s = NSMenuItem(title: "设置…", action: #selector(showSettings), keyEquivalent: ",")
-        s.target = self
-        menu.addItem(s)
-        menu.addItem(NSMenuItem(title: "退出 Mindgrain", action: #selector(NSApplication.terminate), keyEquivalent: "q"))
-        status.menu = menu
+        let center = NotificationCenter.default
+        center.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { if let self { self.place(expanded: self.nav.expanded) } }
+        }
+        center.addObserver(forName: .NSCalendarDayChanged, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.review.newDay() }
+        }
 
         mainMenu()
         registerHotKeys()
@@ -81,19 +49,57 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         review.appear()
         if let i = CommandLine.arguments.firstIndex(of: "--snapshot"), CommandLine.arguments.count > i + 1 {
             Task { await Snapshot.run(self, to: CommandLine.arguments[i + 1]) }
-        } else if !CommandLine.arguments.contains("--hidden") && NSApp.isActive { show(.review) }
+        } else {
+            // 第一次使用，直接展开让用户选知识库
+            Task { while review.stage == .loading { try? await Task.sleep(for: .milliseconds(200)) }; if review.stage == .setup { show(.review) } }
+        }
     }
 
     func applicationWillTerminate(_ n: Notification) { core.quit() }
     func applicationShouldHandleReopen(_ a: NSApplication, hasVisibleWindows: Bool) -> Bool { show(nav.tab); return false }
 
+    /// 收起时停在有刘海的屏幕；展开时出现在鼠标所在的屏幕。
+    private func place(expanded: Bool) {
+        let all = NSScreen.screens
+        let home = all.first { $0.safeAreaInsets.top > 0 } ?? all.first
+        guard let s = expanded ? all.first(where: { $0.frame.contains(NSEvent.mouseLocation) }) ?? home : home else { return }
+        nav.measure(s)
+        let size = expanded ? CGSize(width: Nav.open.width + Nav.margin * 2, height: Nav.open.height + Nav.margin)
+            : CGSize(width: nav.closed.width, height: nav.closed.height + 6)
+        panel.setFrame(NSRect(x: s.frame.midX - size.width / 2, y: s.frame.maxY - size.height, width: size.width, height: size.height), display: true)
+    }
+
     func show(_ tab: Tab) {
         nav.tab = tab
         if tab == .review { review.appear() }
+        (nav.unread, nav.hover) = (false, false)
+        if !nav.expanded { place(expanded: true) }
         panel.makeKeyAndOrderFront(nil)
+        guard !nav.expanded, !opening else { return }
+        // 等窗口按新尺寸排好版再动，才会从刘海正中展开
+        opening = true
+        Task {
+            panel.contentView?.layoutSubtreeIfNeeded()
+            try? await Task.sleep(for: .milliseconds(20))
+            opening = false
+            withAnimation(.spring(duration: 0.32, bounce: 0.12)) { nav.expanded = true }
+        }
     }
-    @objc func toggleReview() { panel.isKeyWindow && nav.tab == .review ? panel.orderOut(nil) : show(.review) }
-    @objc private func showInbox() { capture.open(nil); show(.capture) }
+
+    func collapse() {
+        guard nav.expanded else { return }
+        withAnimation(.spring(duration: 0.26, bounce: 0)) { nav.expanded = false }
+        Task {
+            try? await Task.sleep(for: .milliseconds(280))
+            guard !nav.expanded, !opening else { return }
+            // 先移开再放回，键盘焦点才会还给原来的软件
+            panel.orderOut(nil)
+            place(expanded: false)
+            panel.orderFrontRegardless()
+        }
+    }
+
+    @objc func toggleReview() { nav.expanded && nav.tab == .review ? collapse() : show(.review) }
 
     @objc func askSelection() {
         // 第一次用时系统会提示授权“辅助功能”
@@ -109,10 +115,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc func shoot() {
         guard CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess() else { return }
-        let source = Selection.source(), visible = panel.isVisible
+        let source = Selection.source()
+        nav.expanded = false
         panel.orderOut(nil)
+        place(expanded: false)
         Task {
-            guard let file = await Selection.screenshot() else { if visible { show(nav.tab) }; return }
+            let file = await Selection.screenshot()
+            panel.orderFrontRegardless()
+            guard let file else { return }
             show(.capture)
             await capture.add(text: nil, image: file, source: source)
         }
@@ -130,6 +140,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             w.center()
             settingsWindow = w
         }
+        collapse()
         NSApp.activate()
         settingsWindow?.makeKeyAndOrderFront(nil)
     }
@@ -172,5 +183,5 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 let app = NSApplication.shared
 let delegate = MainActor.assumeIsolated { AppDelegate() }
 app.delegate = delegate
-app.setActivationPolicy(.regular)
+app.setActivationPolicy(.accessory)
 app.run()

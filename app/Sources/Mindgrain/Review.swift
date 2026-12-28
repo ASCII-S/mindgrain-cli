@@ -42,6 +42,8 @@ final class Review: ObservableObject {
     @Published var today: [JSON] = []
 
     let core: Core
+    /// 要去别的窗口时调用
+    var leave: () -> Void = {}
     private var vault = ""
     private var more = false
     private var loadedOn = ""
@@ -50,6 +52,15 @@ final class Review: ObservableObject {
 
     /// 本地日期，和核心那边一致。
     private var day: String { Date.now.formatted(Date.ISO8601FormatStyle(timeZone: .current).year().month().day()) }
+
+    /// 今天还剩几题，包括当前这题。
+    var remaining: Int? {
+        guard stage != .finished, let p = question?.position?.split(separator: "/").compactMap({ Int($0) }), p.count == 2 else { return nil }
+        return max(0, p[1] - p[0] + (grade == nil ? 1 : 0))
+    }
+
+    /// 过了零点，没有正在答的题就换成新一天的。
+    func newDay() { if stage == .finished || (stage == .asking && answer.isEmpty) { appear() } }
 
     /// 打开小窗时调用：正在答的题保留，隔天或已做完就重新取。
     func appear() {
@@ -178,10 +189,13 @@ final class Review: ObservableObject {
     }
 
     func openNote(_ path: String? = nil) {
+        leave()
         if let path = path ?? question?.path { openInObsidian("\(vault)/\(path)") }
     }
 
     func chooseVault(_ done: @escaping () -> Void = {}) {
+        leave()
+        NSApp.activate()
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
