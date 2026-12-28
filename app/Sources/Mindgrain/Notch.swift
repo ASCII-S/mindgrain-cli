@@ -4,8 +4,14 @@ import SwiftUI
 /// 停在刘海位置的窗口。不抢走当前应用的焦点，展开后可以打字。
 final class NotchPanel: NSPanel {
     var onCancel: () -> Void = {}
+    /// 收起时整块都是按钮，按下就触发；返回 false 表示交给界面自己处理。
+    var onPress: () -> Bool = { false }
     override var canBecomeKey: Bool { true }
     override func cancelOperation(_ sender: Any?) { onCancel() }
+    override func sendEvent(_ e: NSEvent) {
+        if e.type == .leftMouseDown, onPress() { return }
+        super.sendEvent(e)
+    }
     /// 默认会被挤到菜单栏下面。
     override func constrainFrameRect(_ r: NSRect, to screen: NSScreen?) -> NSRect { r }
 
@@ -20,6 +26,32 @@ final class NotchPanel: NSPanel {
         isReleasedWhenClosed = false
         appearance = NSAppearance(named: .darkAqua)
     }
+}
+
+/// 收起时自己判断鼠标进出，应用不在前台也灵敏。
+final class NotchHost: NSHostingView<RootView> {
+    /// 当前可见的黑色区域（左下角为原点）；展开时为 nil
+    var hot: () -> NSRect? = { nil }
+    var onHover: (Bool) -> Void = { _ in }
+    private var area: NSTrackingArea?
+
+    override func acceptsFirstMouse(for e: NSEvent?) -> Bool { true }
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        track()
+    }
+    func track() {
+        if let area { removeTrackingArea(area) }
+        area = nil
+        guard var r = hot(), let window else { return }
+        if isFlipped { r.origin.y = bounds.height - r.maxY }
+        var o: NSTrackingArea.Options = [.mouseEnteredAndExited, .activeAlways]
+        if r.contains(convert(window.mouseLocationOutsideOfEventStream, from: nil)) { o.insert(.assumeInside) }
+        area = NSTrackingArea(rect: r, options: o, owner: self)
+        addTrackingArea(area!)
+    }
+    override func mouseEntered(with e: NSEvent) { e.trackingArea === area ? onHover(true) : super.mouseEntered(with: e) }
+    override func mouseExited(with e: NSEvent) { e.trackingArea === area ? onHover(false) : super.mouseExited(with: e) }
 }
 
 enum Tab { case review, capture }
@@ -37,7 +69,11 @@ final class Nav: ObservableObject {
     @Published var notch = CGSize(width: 0, height: 24)
 
     static let wing: CGFloat = 38, open = CGSize(width: 620, height: 520), margin: CGFloat = 30
+    static let hint: CGFloat = 30
     var closed: CGSize { CGSize(width: notch.width + Self.wing * 2 + 12, height: notch.height) }
+    /// 鼠标移上去时：两边变宽，下面多出一行提示
+    var hovered: CGSize { CGSize(width: max(closed.width, 200) + 28, height: closed.height + Self.hint) }
+    var visible: CGSize { expanded ? Self.open : hover ? hovered : closed }
 
     func measure(_ s: NSScreen) {
         let left = s.auxiliaryTopLeftArea?.width ?? 0, right = s.auxiliaryTopRightArea?.width ?? 0
@@ -74,50 +110,61 @@ struct RootView: View {
     @ObservedObject var review: Review
     @ObservedObject var capture: Capture
     let act: (Action) -> Void
-    enum Action { case expand, collapse, shoot, settings, quit }
+    enum Action { case collapse, shoot, settings, quit }
 
     private var busy: Bool { review.talking || capture.asked != nil || capture.drafting || edit.busy }
 
     var body: some View {
-        let size = nav.expanded ? Nav.open : CGSize(width: nav.closed.width, height: nav.closed.height + (nav.hover ? 5 : 0))
+        let size = nav.visible
         VStack(spacing: 0) {
             if nav.expanded {
                 header.frame(height: nav.notch.height)
                 content.transition(.opacity)
-            } else { wings.frame(height: size.height) }
+            } else {
+                wings.frame(height: nav.closed.height)
+                if nav.hover {
+                    Text(hint).font(.system(size: 12, weight: .medium)).foregroundStyle(.white).lineLimit(1)
+                        .frame(height: Nav.hint - 6).transition(.opacity.combined(with: .move(edge: .top)))
+                }
+            }
         }
         .frame(width: size.width, height: size.height, alignment: .top)
         .background(.black)
-        .clipShape(NotchShape(top: nav.expanded ? 12 : 6, bottom: nav.expanded ? 26 : 12))
-        .shadow(color: .black.opacity(nav.expanded ? 0.45 : 0), radius: 14, y: 6)
+        .clipShape(NotchShape(top: nav.expanded ? 12 : 6, bottom: nav.expanded ? 26 : nav.hover ? 18 : 12))
+        .shadow(color: .black.opacity(nav.expanded ? 0.45 : nav.hover ? 0.35 : 0), radius: nav.expanded ? 14 : 7, y: nav.expanded ? 6 : 3)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .onChange(of: busy) { _, now in if !now && !nav.expanded { nav.unread = true } }
+    }
+
+    private var hint: String {
+        if busy { return "AI 正在想，点击查看" }
+        if nav.unread { return "AI 答完了，点击查看" }
+        if nav.tab == .capture { return "点击继续提问" }
+        if let n = review.remaining, n > 0 { return "点击复习，今天还剩 \(n) 题" }
+        return "点击展开"
     }
 
     private var wings: some View {
         HStack(spacing: 0) {
             Group {
                 if busy { ProgressView().controlSize(.small).scaleEffect(0.8) }
-                else { Image(systemName: "brain").font(.system(size: 13, weight: .medium)).foregroundStyle(.white.opacity(0.85)) }
+                else { Image(systemName: "brain").font(.system(size: 13, weight: .medium)).foregroundStyle(.white.opacity(nav.hover ? 1 : 0.8)) }
             }
             .frame(width: Nav.wing)
             Spacer(minLength: nav.notch.width)
             Group {
                 if nav.unread { Circle().fill(.green).frame(width: 7, height: 7) }
-                else if let n = review.remaining { Text("\(n)").font(.system(size: 12, weight: .semibold, design: .rounded)).monospacedDigit().foregroundStyle(.white.opacity(0.85)) }
+                else if let n = review.remaining { Text("\(n)").font(.system(size: 12, weight: .semibold, design: .rounded)).monospacedDigit().foregroundStyle(.white.opacity(nav.hover ? 1 : 0.8)) }
                 else if review.stage == .finished { Image(systemName: "checkmark").font(.system(size: 11, weight: .semibold)).foregroundStyle(.white.opacity(0.45)) }
             }
             .frame(width: Nav.wing)
         }
         .padding(.horizontal, 6)
         .contentShape(Rectangle())
-        .onHover { h in withAnimation(.easeOut(duration: 0.15)) { nav.hover = h } }
-        .onTapGesture { act(.expand) }
         .contextMenu {
             Button("设置…") { act(.settings) }
             Button("退出 Mindgrain") { act(.quit) }
         }
-        .help("点击展开。⌃⌥R 复习，⌃⌥Q 对选中的文字提问，⌃⌥S 截图提问")
     }
 
     /// 标签和按钮分在刘海两侧，中间留空。

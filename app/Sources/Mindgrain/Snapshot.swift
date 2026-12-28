@@ -11,9 +11,25 @@ enum Snapshot {
             try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: "\(dir)/\(name).png"))
         }
         func wait(_ done: () -> Bool) async { for _ in 0..<300 where !done() { try? await Task.sleep(for: .milliseconds(100)) } }
+        setvbuf(stdout, nil, _IONBF, 0)
         let c = d.capture, r = d.review
         await wait { r.stage == .asking }
         await save("0-收起")
+        // 窗口服务器认为各点归谁：黑色区域应归我们，旁边透明处不应挡住别人
+        func mine(_ dx: CGFloat, _ dy: CGFloat) -> Bool {
+            NSWindow.windowNumber(at: NSPoint(x: d.panel.frame.midX + dx, y: d.panel.frame.maxY - dy), belowWindowWithWindowNumber: 0) == d.panel.windowNumber
+        }
+        let w = d.nav.closed.width / 2
+        print("收起：正中 \(mine(0, 15))，左翼 \(mine(20 - w, 15))，右翼 \(mine(w - 20, 15))，下方透明处 \(mine(0, d.nav.closed.height + 12))，侧面透明处 \(mine(w + 16, 15))")
+        d.hover(true)
+        await save("0b-悬停")
+        print("悬停：提示行 \(mine(0, d.nav.closed.height + 12))")
+        // 在刘海正中按下
+        if let e = NSEvent.mouseEvent(with: .leftMouseDown, location: NSPoint(x: d.panel.frame.width / 2, y: d.panel.frame.height - 15), modifierFlags: [], timestamp: 0, windowNumber: d.panel.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) { NSApp.postEvent(e, atStart: false) }
+        try? await Task.sleep(for: .milliseconds(500))
+        print("按下正中后展开：\(d.nav.expanded)")
+        let md = String(ReviewView.markdown("一方要**修改（写入）**数据，`a**b**`，**让 `fork()` 快**。").characters)
+        print("加粗：\(md)")
         d.showSettings()
         await wait { d.settings.models["agy"] != nil }
         await save("1-设置", d.settingsWindow)

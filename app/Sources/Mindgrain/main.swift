@@ -10,6 +10,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private(set) lazy var edit = Edit(core)
     private(set) lazy var settings = Settings(core)
     private(set) var panel: NotchPanel!
+    private var host: NotchHost!
+    private var hovering: Task<Void, Never>?
     private(set) var settingsWindow: NSWindow?
     private var hotKeys: [EventHotKeyRef?] = []
     private var opening = false
@@ -17,16 +19,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ n: Notification) {
         panel = NotchPanel()
         panel.onCancel = { [weak self] in self?.collapse() }
-        panel.contentView = NSHostingView(rootView: RootView(nav: nav, edit: edit, review: review, capture: capture) { [weak self] in
+        host = NotchHost(rootView: RootView(nav: nav, edit: edit, review: review, capture: capture) { [weak self] in
             guard let self else { return }
             switch $0 {
-            case .expand: show(nav.tab)
             case .collapse: collapse()
             case .shoot: shoot()
             case .settings: showSettings()
             case .quit: NSApp.terminate(nil)
             }
         })
+        host.hot = { [weak self] in
+            guard let self, !nav.expanded, !opening else { return nil }
+            let s = nav.visible, b = host.bounds
+            return NSRect(x: b.midX - s.width / 2, y: b.maxY - s.height, width: s.width, height: s.height)
+        }
+        host.onHover = { [weak self] in self?.hover($0) }
+        panel.onPress = { [weak self] in
+            guard let self, !nav.expanded else { return false }
+            if !opening { show(nav.tab) }
+            return true
+        }
+        panel.contentView = host
         place(expanded: false)
         panel.orderFrontRegardless()
         // 要让出屏幕时收回，例如跳到 Obsidian
@@ -65,14 +78,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard let s = expanded ? all.first(where: { $0.frame.contains(NSEvent.mouseLocation) }) ?? home : home else { return }
         nav.measure(s)
         let size = expanded ? CGSize(width: Nav.open.width + Nav.margin * 2, height: Nav.open.height + Nav.margin)
-            : CGSize(width: nav.closed.width, height: nav.closed.height + 6)
+            : CGSize(width: nav.hovered.width + 24, height: nav.hovered.height + 14)
         panel.setFrame(NSRect(x: s.frame.midX - size.width / 2, y: s.frame.maxY - size.height, width: size.width, height: size.height), display: true)
+    }
+
+    /// 稍等一下再反应，鼠标只是路过时不打扰。
+    func hover(_ on: Bool) {
+        hovering?.cancel()
+        hovering = Task {
+            try? await Task.sleep(for: .milliseconds(on ? 50 : 90))
+            guard !Task.isCancelled, !nav.expanded, !opening, nav.hover != on else { return }
+            if on { NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now) }
+            withAnimation(on ? .spring(duration: 0.28, bounce: 0.35) : .easeOut(duration: 0.18)) { nav.hover = on }
+            host.track()
+        }
     }
 
     func show(_ tab: Tab) {
         nav.tab = tab
         if tab == .review { review.appear() }
-        (nav.unread, nav.hover) = (false, false)
+        hovering?.cancel()
+        nav.unread = false
         if !nav.expanded { place(expanded: true) }
         panel.makeKeyAndOrderFront(nil)
         guard !nav.expanded, !opening else { return }
@@ -82,7 +108,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             panel.contentView?.layoutSubtreeIfNeeded()
             try? await Task.sleep(for: .milliseconds(20))
             opening = false
-            withAnimation(.spring(duration: 0.32, bounce: 0.12)) { nav.expanded = true }
+            withAnimation(.spring(duration: 0.32, bounce: 0.12)) { (nav.expanded, nav.hover) = (true, false) }
+            host.track()
         }
     }
 
@@ -96,6 +123,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             panel.orderOut(nil)
             place(expanded: false)
             panel.orderFrontRegardless()
+            host.track()
         }
     }
 
@@ -116,12 +144,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc func shoot() {
         guard CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess() else { return }
         let source = Selection.source()
-        nav.expanded = false
+        hovering?.cancel()
+        (nav.expanded, nav.hover) = (false, false)
         panel.orderOut(nil)
         place(expanded: false)
         Task {
             let file = await Selection.screenshot()
             panel.orderFrontRegardless()
+            host.track()
             guard let file else { return }
             show(.capture)
             await capture.add(text: nil, image: file, source: source)

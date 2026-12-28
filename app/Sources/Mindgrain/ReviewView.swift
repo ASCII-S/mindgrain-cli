@@ -148,8 +148,21 @@ struct ReviewView: View {
         Menu(title) { ForEach(Grade.allCases, id: \.self) { g in Button(g.label) { review.set(g) } } }.fixedSize()
     }
 
-    /// 只处理行内格式，保留换行。
+    /// 加粗自己处理：标准规则在中文标点旁边认不出 **。
     static func markdown(_ s: String) -> AttributedString {
+        let re = try! NSRegularExpression(pattern: "`[^`\\n]*`|\\*\\*(?=\\S)([^\\n]*?\\S)\\*\\*"), all = s as NSString
+        var out = AttributedString(), last = 0
+        for m in re.matches(in: s, range: NSRange(location: 0, length: all.length)) where m.range(at: 1).location != NSNotFound {
+            out += inline(all.substring(with: NSRange(location: last, length: m.range.location - last)))
+            var bold = inline(all.substring(with: m.range(at: 1)))
+            for run in bold.runs { bold[run.range].inlinePresentationIntent = (run.inlinePresentationIntent ?? []).union(.stronglyEmphasized) }
+            out += bold
+            last = m.range.upperBound
+        }
+        return out + inline(all.substring(from: last))
+    }
+    /// 只处理行内格式，保留换行。
+    private static func inline(_ s: String) -> AttributedString {
         (try? AttributedString(markdown: s, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(s)
     }
 }
