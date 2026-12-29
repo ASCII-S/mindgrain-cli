@@ -30,7 +30,7 @@ struct ReviewView: View {
                 if let p = q.position { Text(p).monospacedDigit() }
             }
             .font(.caption).foregroundStyle(.secondary)
-            Text(q.text).font(.title3.weight(.semibold)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            RichText(text: q.text, style: .title)
             if let n = q.note { Text(n).font(.caption).foregroundStyle(.orange) }
             if review.stage == .answered { result } else { answering }
         }
@@ -66,8 +66,8 @@ struct ReviewView: View {
         ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
-                    if !review.answer.isEmpty { Text(review.answer).foregroundStyle(.secondary) }
-                    Text(Self.markdown(review.feedback)).lineSpacing(3)
+                    if !review.answer.isEmpty { RichText(text: review.answer, style: .muted) }
+                    RichText(text: review.feedback)
                     if review.talking {
                         HStack { ProgressView().controlSize(.small); Button("停止") { review.core.stop("review") }.buttonStyle(.link) }
                     }
@@ -146,23 +146,5 @@ struct ReviewView: View {
 
     private func gradeMenu(_ title: String) -> some View {
         Menu(title) { ForEach(Grade.allCases, id: \.self) { g in Button(g.label) { review.set(g) } } }.fixedSize()
-    }
-
-    /// 加粗自己处理：标准规则在中文标点旁边认不出 **。
-    static func markdown(_ s: String) -> AttributedString {
-        let re = try! NSRegularExpression(pattern: "`[^`\\n]*`|\\*\\*(?=\\S)([^\\n]*?\\S)\\*\\*"), all = s as NSString
-        var out = AttributedString(), last = 0
-        for m in re.matches(in: s, range: NSRange(location: 0, length: all.length)) where m.range(at: 1).location != NSNotFound {
-            out += inline(all.substring(with: NSRange(location: last, length: m.range.location - last)))
-            var bold = inline(all.substring(with: m.range(at: 1)))
-            for run in bold.runs { bold[run.range].inlinePresentationIntent = (run.inlinePresentationIntent ?? []).union(.stronglyEmphasized) }
-            out += bold
-            last = m.range.upperBound
-        }
-        return out + inline(all.substring(from: last))
-    }
-    /// 只处理行内格式，保留换行。
-    private static func inline(_ s: String) -> AttributedString {
-        (try? AttributedString(markdown: s, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(s)
     }
 }

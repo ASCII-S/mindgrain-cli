@@ -10,6 +10,19 @@ final class NotchPanel: NSPanel {
     var typing = false
     override var canBecomeKey: Bool { typing }
     override func cancelOperation(_ sender: Any?) { onCancel() }
+    /// 应用不在前台时菜单快捷键不一定生效，复制粘贴这几个自己转给正在用的控件。
+    override func performKeyEquivalent(with e: NSEvent) -> Bool {
+        if super.performKeyEquivalent(with: e) { return true }
+        guard e.modifierFlags.intersection([.command, .shift, .option, .control]) == .command else { return false }
+        let action: Selector? = switch e.charactersIgnoringModifiers {
+        case "c": #selector(NSText.copy(_:))
+        case "x": #selector(NSText.cut(_:))
+        case "v": #selector(NSText.paste(_:))
+        case "a": #selector(NSText.selectAll(_:))
+        default: nil
+        }
+        return action.map { firstResponder?.tryToPerform($0, with: self) ?? false } ?? false
+    }
     override func sendEvent(_ e: NSEvent) {
         if e.type == .leftMouseDown, onPress(e.locationInWindow) { return }
         super.sendEvent(e)

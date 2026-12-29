@@ -98,9 +98,9 @@ struct CaptureView: View {
                 }
                 .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
                 .environment(\.openURL, OpenURLAction { url in
-                    guard url.scheme == Self.note else { return .systemAction }
+                    guard url.scheme == RichText.note else { return .systemAction }
                     let all = capture.current?.id == capture.askedID ? capture.reading ?? c.notes : c.notes
-                    if let n = Int(url.absoluteString.dropFirst(Self.note.count + 1)), let all, all.indices.contains(n - 1) { openNote(all[n - 1]) }
+                    if let n = Int(url.absoluteString.dropFirst(RichText.note.count + 1)), let all, all.indices.contains(n - 1) { openNote(all[n - 1]) }
                     return .handled
                 })
             }
@@ -123,7 +123,7 @@ struct CaptureView: View {
     }
 
     private func turn(_ mine: Bool, _ text: String, _ notes: [String]? = nil) -> some View {
-        Text(mine ? AttributedString(text) : Self.linked(ReviewView.markdown(text), notes?.count ?? 0)).fontWeight(mine ? .semibold : .regular).lineSpacing(3)
+        RichText(text: text, style: mine ? .strong : .normal, notes: mine ? 0 : notes?.count ?? 0)
     }
 
     /// 回答下面列出引用的笔记，点开就是原文；没引用也说清楚。
@@ -136,23 +136,6 @@ struct CaptureView: View {
             }
         }
         .font(.caption)
-    }
-
-    private static let note = "mindgrain-note"
-    /// 把 [2]、[1, 3] 里的编号变成可以点的链接。
-    static func linked(_ text: AttributedString, _ count: Int) -> AttributedString {
-        guard count > 0 else { return text }
-        var out = text
-        let s = String(text.characters), all = NSRange(s.startIndex..., in: s)
-        let group = try! NSRegularExpression(pattern: "\\[\\d+(?:\\s*[,，、]\\s*\\d+)*\\]"), number = try! NSRegularExpression(pattern: "\\d+")
-        for g in group.matches(in: s, range: all) {
-            for m in number.matches(in: s, range: g.range) {
-                guard let r = Range(m.range, in: s), let n = Int(s[r]), (1...count).contains(n) else { continue }
-                let from = out.characters.index(out.startIndex, offsetBy: s.distance(from: s.startIndex, to: r.lowerBound))
-                out[from..<out.characters.index(from, offsetBy: s.distance(from: r.lowerBound, to: r.upperBound))].link = URL(string: "\(note):\(n)")
-            }
-        }
-        return out
     }
 
     @ViewBuilder private var draft: some View {

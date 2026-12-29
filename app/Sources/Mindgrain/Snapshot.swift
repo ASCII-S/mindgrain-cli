@@ -16,9 +16,79 @@ enum Snapshot {
         // 后面可以写 review 或 ask，只检查一部分，两部分能同时跑
         let parts = CommandLine.arguments.drop { $0 != "--snapshot" }.dropFirst(2)
         if parts.isEmpty || parts.contains("review") { await reviewing() }
+        if parts.isEmpty || parts.contains("copy") { await formats() }
         if parts.isEmpty || parts.contains("ask") { await asking() }
         NSApp.terminate(nil)
 
+        func links(_ s: NSAttributedString) -> [String] {
+            var out: [String] = []
+            s.enumerateAttribute(.link, in: NSRange(location: 0, length: s.length)) { v, _, _ in if let v { out.append("\(v)") } }
+            return out
+        }
+        func texts(_ v: NSView) -> [NSTextView] { (v as? NSTextView).map { [$0] } ?? v.subviews.flatMap(texts) }
+        func copying() async {
+            guard let v = texts(d.panel.contentView!).first(where: { !$0.isEditable && $0.string.contains("核心结论") }) else { return print("复制：没找到文字") }
+            let board = NSPasteboard.general, count = board.changeCount
+            // 先记住剪贴板，检查完还原
+            let old = (board.pasteboardItems ?? []).map { i in let n = NSPasteboardItem(); for t in i.types { if let x = i.data(forType: t) { n.setData(x, forType: t) } }; return n }
+            func mouse(_ t: NSEvent.EventType, _ p: NSPoint) {
+                if let e = NSEvent.mouseEvent(with: t, location: v.convert(p, to: nil), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: d.panel.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) { NSApp.postEvent(e, atStart: false) }
+            }
+            for key in [true, false] {
+                if key {
+                    // 平时的状态：别的软件在前台，只有面板能打字
+                    NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.finder").first?.activate()
+                    try? await Task.sleep(for: .milliseconds(500))
+                    d.panel.makeKeyAndOrderFront(nil)
+                } else { d.showSettings(); d.show(.review); d.settingsWindow?.makeKeyAndOrderFront(nil); try? await Task.sleep(for: .milliseconds(500)) }
+                v.setSelectedRange(NSRange(location: 0, length: 0))
+                try? await Task.sleep(for: .milliseconds(200))
+                let before = d.panel.isKeyWindow, top = v.visibleRect.minY
+                mouse(.leftMouseDown, NSPoint(x: 1, y: 8)); mouse(.leftMouseDragged, NSPoint(x: 120, y: 32)); mouse(.leftMouseUp, NSPoint(x: 120, y: 32))
+                try? await Task.sleep(for: .milliseconds(400))
+                print("拖选（之前有焦点 \(before)，之后 \(d.panel.isKeyWindow)；滚动位置 \(top) → \(v.visibleRect.minY)）：\((v.string as NSString).substring(with: v.selectedRange()).debugDescription)")
+                let had = board.changeCount
+                if let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0, windowNumber: d.panel.windowNumber, context: nil, characters: "c", charactersIgnoringModifiers: "c", isARepeat: false, keyCode: 8) { NSApp.postEvent(e, atStart: false) }
+                try? await Task.sleep(for: .milliseconds(300))
+                print("⌘C：\(board.changeCount == had ? "没有复制" : (board.string(forType: .string) ?? "").debugDescription)，应用在前台 \(NSApp.isActive)")
+            }
+            await save("2c-选中")
+            if board.changeCount != count { board.clearContents(); board.writeObjects(old) }
+        }
+        func formats() async {
+            await wait { r.stage == .asking }
+            d.nav.pinned = true
+            d.show(.review)
+            r.answer = "- 第一点：`inode`\n- **第二点**"
+            r.giveUp()
+            await wait { r.canLeave }
+            // 各种格式；再用鼠标拖选、按 ⌘C，看能不能复制
+            r.feedback = """
+            ## 核心结论
+            注册内存**很慢（控制路径）**，见 `ibv_reg_mr()`：
+            1. 进内核，*逐页*固定
+               - 防止换出，这一条故意写得很长，用来看换行之后的第二行有没有和上一行的文字对齐
+               - 建立映射
+            2. 写翻译表
+
+            | 做法 | 代价 | 次数 |
+            |---|:--:|--:|
+            | 启动时注册 | 低 | `1` |
+            | 每次都注册 | **高** | 很多 |
+
+            ```c
+            mr = ibv_reg_mr(pd, buf, len,
+                            flags);
+            ```
+            > 大页会快得多。
+            > 第二行引用。
+
+            ---
+            最后一段。
+            """
+            await save("2b-格式")
+            await copying()
+        }
         func reviewing() async {
             await wait { r.stage == .asking }
             await save("0-收起", d.bar)
@@ -54,7 +124,7 @@ enum Snapshot {
             let used = Int(-start.timeIntervalSinceNow * 1000), last = pixels(d.panel), below = pixels(d.bar)
             print("Esc 收回用时 \(used) 毫秒，两层不同的点 \(zip(last, below).filter { $0 != $1 }.count)/\(last.count)")
             report("收回后")
-            let md = String(ReviewView.markdown("一方要**修改（写入）**数据，`a**b**`，**让 `fork()` 快**。").characters)
+            let md = Markdown.render("一方要**修改（写入）**数据，`a**b**`，**让 `fork()` 快**。", .normal).string
             print("加粗：\(md)")
             d.showSettings()
             await wait { d.settings.models["agy"] != nil }
@@ -114,7 +184,7 @@ enum Snapshot {
             await save("7a-找笔记", after: 900)
             await wait { c.asked == nil }
             await save("7b-知识库回答")
-            if let v = c.current { print("可点的编号：\(CaptureView.linked(ReviewView.markdown(v.talk.last?.text ?? ""), v.notes?.count ?? 0).runs.compactMap(\.link))") }
+            if let v = c.current { print("可点的编号：\(links(Markdown.render(v.talk.last?.text ?? "", .normal, notes: v.notes?.count ?? 0)))") }
             print("引用：\(c.current?.talk.last?.cited ?? [])，\(c.current?.notes ?? [])")
             c.question = "那硬链接呢"
             c.ask()
