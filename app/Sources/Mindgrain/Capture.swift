@@ -11,6 +11,9 @@ struct Captured: Identifiable {
     let notes: [String]?
     /// 没说要留，下次问知识库时会清掉
     let temp: Bool
+    /// 网页里选中位置前后的正文，以及带不带上
+    let context: String?
+    let contextOn: Bool
     init?(_ j: JSON) {
         guard let id = j["id"] as? String else { return nil }
         let s = j["source"] as? JSON ?? [:]
@@ -21,6 +24,9 @@ struct Captured: Identifiable {
         talk = (j["talk"] as? [JSON] ?? []).map { Turn(mine: $0["from"] as? String == "user", text: $0["text"] as? String ?? "", cited: $0["cited"] as? [Int] ?? []) }
         notes = j["notes"] as? [String]
         temp = j["temp"] as? Bool ?? false
+        let page = j["context"] as? JSON
+        context = page?["text"] as? String
+        contextOn = page != nil && page?["off"] as? Bool != true
     }
     /// 刚开始问知识库，核心那边还没有记录
     static let asking = Captured(["id": "", "notes": [String](), "temp": true])!
@@ -70,6 +76,34 @@ final class Capture: ObservableObject {
         catch { self.error = error.localizedDescription }
     }
 
+    /// 正在取网页内容；提问要等它取完
+    @Published var readingPage = false
+    @Published var showPage = false
+    /// 这一条试过，但没取到
+    @Published var noPage: String?
+    private var page: Task<Void, Never>?
+    static let pageKey = "pageContext"
+    static var pageOn: Bool { UserDefaults.standard.object(forKey: pageKey) as? Bool ?? true }
+
+    private func readPage(_ page: Page, _ text: String, for id: String) {
+        readingPage = true
+        self.page = Task {
+            let found = await page.around(text)
+            if let found { await setContext(id, ["text": found]) } else { noPage = id }
+            readingPage = false
+        }
+    }
+    private func setContext(_ id: String, _ p: JSON) async {
+        do {
+            let c = Captured(try await core.call("capture_context", p.merging(["id": id]) { a, _ in a }))
+            if current?.id == id { current = c }
+        } catch { self.error = error.localizedDescription }
+    }
+    func toggleContext(_ c: Captured) {
+        guard asked == nil, !drafting else { return }
+        Task { await setContext(c.id, ["off": c.contextOn]); await refresh() }
+    }
+
     func add(text: String?, image: String?, source: Source) async {
         var p: JSON = ["source": source.json]
         if let text { p["text"] = text }
@@ -78,6 +112,7 @@ final class Capture: ObservableObject {
             let c = Captured(try await core.call("capture_new", p))
             if let image { try? FileManager.default.removeItem(atPath: image) }
             if asked == nil && !drafting { open(c) }
+            if let c, let text, let p = source.page, Self.pageOn { readPage(p, text, for: c.id) }
             await refresh()
         } catch { self.error = error.localizedDescription }
     }
@@ -98,6 +133,7 @@ final class Capture: ObservableObject {
         var p: JSON = ["text": text]
         if !c.id.isEmpty { p["id"] = c.id }
         Task {
+            await page?.value
             do {
                 let r = try await core.call(vault ? "vault_ask" : "capture_ask", p, onEvent: { [weak self] in
                     guard let self else { return }

@@ -2,6 +2,7 @@ import AppKit
 
 struct Source {
     var app = "", title = "", url = ""
+    var page: Page?
     var json: JSON { ["app": app, "title": title, "url": url].filter { !$0.value.isEmpty } }
 }
 
@@ -15,16 +16,14 @@ enum Selection {
 
     static func source() -> Source {
         guard let app = NSWorkspace.shared.frontmostApplication, app != .current else { return Source() }
+        return source(of: app)
+    }
+    static func source(of app: NSRunningApplication) -> Source {
         var s = Source(app: app.localizedName ?? "")
         let root = AXUIElementCreateApplication(app.processIdentifier)
         if let w = element(root, kAXFocusedWindowAttribute) { s.title = value(w, kAXTitleAttribute) as? String ?? "" }
-        // 网页的地址在焦点元素的某个上级里
-        var e = element(root, kAXFocusedUIElementAttribute)
-        for _ in 0..<40 {
-            guard let now = e else { break }
-            if let u = value(now, "AXURL") as? URL, u.scheme?.hasPrefix("http") == true { s.url = u.absoluteString; break }
-            e = element(now, kAXParentAttribute)
-        }
+        s.page = Page.find(focus: element(root, kAXFocusedUIElementAttribute), window: element(root, kAXFocusedWindowAttribute) ?? element(root, kAXMainWindowAttribute))
+        s.url = s.page?.url ?? ""
         return s
     }
 

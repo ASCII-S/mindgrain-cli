@@ -14,6 +14,7 @@ final class Settings: ObservableObject {
     @Published var status: [String: String] = [:]
     @Published var error: String?
     @Published var saved = false
+    @Published var page = Capture.pageOn { didSet { UserDefaults.standard.set(page, forKey: Capture.pageKey) } }
     @Published var login = SMAppService.mainApp.status == .enabled
     let core: Core
     init(_ core: Core) { self.core = core }
@@ -72,6 +73,9 @@ struct SettingsView: View {
                 Toggle("开机时启动", isOn: Binding(get: { settings.login }, set: settings.setLogin))
             }
             HotKeysSection()
+            Section {
+                Toggle("选词提问时带上网页内容", isOn: $settings.page)
+            } header: { Text("提问") } footer: { Text("只取选中位置前后各约 2000 字，会发给负责提问的 agent，沉淀时也会发给负责起草的 agent。每次提问都能看到带了什么，也可以去掉。").font(.caption).foregroundStyle(.secondary) }
             Section("每类任务用哪个 agent") {
                 ForEach(Settings.roles, id: \.0) { role, name, hint in
                     let now = settings.use[role] ?? ("", "")

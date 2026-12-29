@@ -3,7 +3,7 @@ import SwiftUI
 
 /// 显示一段 Markdown。用系统的文本控件，可以跨段选中和复制。
 struct RichText: NSViewRepresentable {
-    enum Style { case normal, muted, strong, title }
+    enum Style { case normal, muted, strong, title, raw }
     let text: String
     var style = Style.normal
     /// 大于 0 时，[2]、[1, 3] 里不超过它的编号变成可以点的链接
@@ -83,15 +83,16 @@ enum Markdown {
     }
 
     static func render(_ text: String, _ style: RichText.Style, notes: Int = 0) -> NSAttributedString {
-        let color: NSColor = style == .muted ? .secondaryLabelColor : .labelColor
+        let color: NSColor = style == .muted || style == .raw ? .secondaryLabelColor : .labelColor
         let base: NSFont = switch style {
         case .title: .systemFont(ofSize: 15, weight: .semibold)
         case .strong: .systemFont(ofSize: size, weight: .semibold)
+        case .raw: .systemFont(ofSize: size - 1)
         default: .systemFont(ofSize: size)
         }
         let out = NSMutableAttributedString()
-        // 题目和用户自己的提问照原样显示
-        if style == .title || style == .strong {
+        // 题目、用户自己的提问和网页原文照原样显示
+        if style == .title || style == .strong || style == .raw {
             let p = NSMutableParagraphStyle()
             p.lineSpacing = 3
             return NSAttributedString(string: text, attributes: [.font: base, .foregroundColor: color, .paragraphStyle: p])

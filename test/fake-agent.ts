@@ -17,6 +17,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   if (text.includes('崩溃')) process.exit(3)
   send({ id: 'perm', method: 'session/request_permission', params: { options: [{ optionId: 'y', kind: 'allow_once' }, { optionId: 'n', kind: 'reject_once' }] } })
   if (params.prompt[1]) log(`image ${params.prompt[1].mimeType}`)
+  if (text.includes('在电脑上看到')) log(`context ${/<网页里选中位置前后的内容>\n(.*)/.exec(text)?.[1] ?? '无'}`)
   if (text.includes('只输出编号')) { log(`pick ${text.includes('<题目>') ? '清单' : '追问'}`); say(text.includes('挑不出') ? '无' : `${/^(\d+) 乙是什么$/m.exec(text)?.[1] ?? 3} 99`) }
   else if (text.includes('现在回答用户的问题')) {
     log(`notes ${[...text.matchAll(/<笔记 编号="(\d+)" 题目="(.+?)">/g)].map((m) => `${m[1]}${m[2]}`).join(',')}${text.includes('<之前的对话>') ? ' 带对话' : ''}`)

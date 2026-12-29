@@ -108,6 +108,7 @@ struct CaptureView: View {
             .onChange(of: capture.reply) { proxy.scrollTo("end", anchor: .bottom) }
         }
         errorLine
+        page(c)
         HStack {
             TextField(c.notes != nil ? "接着问" : c.talk.isEmpty ? "想问什么？例如：这是什么意思" : "接着问，或用自己的话说一遍", text: $capture.question)
                 .textFieldStyle(.roundedBorder).focused($focused).onSubmit(capture.ask).disabled(capture.drafting)
@@ -121,6 +122,26 @@ struct CaptureView: View {
                 .disabled(capture.asked != nil || c.id.isEmpty)
             }
         }
+    }
+
+    /// 带没带上网页内容，以及带的是什么。
+    @ViewBuilder private func page(_ c: Captured) -> some View {
+        Group {
+            if let t = c.context {
+                DisclosureGroup(isExpanded: $capture.showPage) {
+                    ScrollView { RichText(text: t, style: .raw).padding(.top, 4) }.frame(height: 130)
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: c.contextOn ? "doc.text" : "doc")
+                        Text(c.contextOn ? "已带上网页里选中位置前后的内容（\(t.count) 字）" : "接下来不带网页内容")
+                        Button(c.contextOn ? "去掉" : "带上") { capture.toggleContext(c) }.buttonStyle(.plain).foregroundStyle(Color(nsColor: .linkColor)).disabled(capture.asked != nil || capture.drafting)
+                    }
+                }
+            } else if capture.readingPage { Text("正在取网页内容…") }
+            else if capture.noPage == c.id { Text("没取到网页内容，只带了标题和网址") }
+        }
+        .font(.caption).foregroundStyle(.secondary)
+        .onChange(of: c.id) { capture.showPage = false }
     }
 
     private func turn(_ mine: Bool, _ text: String, _ notes: [String]? = nil) -> some View {

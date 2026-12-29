@@ -217,3 +217,17 @@ test('问知识库：AI 挑笔记、检索补充，回答带出处；接着问�
   assert.match(draft.text, /乙是这样 \[\[乙是什么\]\]/)
   assert.equal((await s.call('capture_list')).result.items.find((i: any) => i.id === d.id).temp, undefined, '开始沉淀就算要留')
 })
+
+test('选词时带上网页里前后的内容；可以去掉，改动后重新开始会话', async (t) => {
+  const s = start(t)
+  const c = (await s.call('capture_new', { text: '丁', source: { url: 'https://x' } })).result
+  assert.match((await s.call('capture_context', { id: c.id, off: true })).error, /没有网页内容/)
+  await s.call('capture_context', { id: c.id, text: '前文【选中：丁】后文' })
+  await s.call('capture_ask', { id: c.id, text: '这是什么' })
+  assert.match(s.log(), /context 前文【选中：丁】后文/)
+  const off = (await s.call('capture_context', { id: c.id, off: true })).result
+  assert.deepEqual([off.context, off.talk.length], [{ text: '前文【选中：丁】后文', off: true }, 2])
+  await s.call('capture_ask', { id: c.id, text: '这是什么' })
+  assert.match(s.log(), /context 无/)
+  assert.deepEqual((await s.call('capture_context', { id: c.id })).result.context, { text: '前文【选中：丁】后文' })
+})

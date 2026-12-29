@@ -12,6 +12,8 @@ export type Captured = {
   /** 截图的完整路径 */
   image?: string
   source?: { app?: string; title?: string; url?: string }
+  /** 网页里选中位置前后的正文；off 表示用户不让带上 */
+  context?: { text: string; off?: boolean }
   /** cited：这段回答引用了 notes 里的第几篇，从 1 开始 */
   talk: { from: 'user' | 'agent'; text: string; cited?: number[] }[]
   /** 问知识库时才有：给 AI 看过的笔记，顺序就是编号 */

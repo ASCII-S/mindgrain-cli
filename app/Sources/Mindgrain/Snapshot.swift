@@ -18,6 +18,7 @@ enum Snapshot {
         let parts = CommandLine.arguments.drop { $0 != "--snapshot" }.dropFirst(2)
         if parts.isEmpty || parts.contains("review") { await reviewing() }
         if parts.isEmpty || parts.contains("notch") { await notch() }
+        if let i = parts.firstIndex(of: "page"), parts.count > 1, let pid = Int32(parts[i + 1]) { await page(pid) }
         if parts.isEmpty || parts.contains("keys") { await hotkeys() }
         if parts.isEmpty || parts.contains("copy") { await formats() }
         if parts.isEmpty || parts.contains("ask") { await asking() }
@@ -126,6 +127,32 @@ enum Snapshot {
             for (a, c) in old where k.combos[a] != c { k.set(a, c) }
             k.run = run
             d.settingsWindow?.close()
+        }
+        /// 从指定浏览器进程取选中位置附近的正文。
+        func page(_ pid: Int32) async {
+            guard let app = NSRunningApplication(processIdentifier: pid) else { return print("没有这个进程") }
+            let began = Date.now, s = Selection.source(of: app), mid = Date.now
+            let text = await s.page?.around(CommandLine.arguments.last ?? "")
+            print("网址 \(s.url)｜找页面 \(Int(mid.timeIntervalSince(began) * 1000))ms，取正文 \(Int(-mid.timeIntervalSinceNow * 1000))ms，\(text?.count ?? 0) 字")
+            if CommandLine.arguments.contains("ui") {
+                await wait { r.stage == .asking }
+                d.nav.pinned = true
+                d.show(.capture)
+                await c.add(text: CommandLine.arguments.last, image: nil, source: s)
+                await wait { !c.readingPage }
+                c.showPage = true
+                await save("p1-带上网页")
+                c.showPage = false
+                c.question = "这里是什么意思"
+                c.ask()
+                await wait { c.asked == nil }
+                await save("p2-回答")
+                print("回答：\(c.current?.talk.last?.text ?? c.error ?? "")")
+                if let x = c.current { c.toggleContext(x) }
+                try? await Task.sleep(for: .milliseconds(300))
+                await save("p3-去掉")
+            }
+            if let text, let r = text.range(of: Page.marks.0) { print("  …\(text[..<r.lowerBound].suffix(90))\(text[r.lowerBound...].prefix(150))…".replacingOccurrences(of: "\n", with: "⏎")) }
         }
         func formats() async {
             await wait { r.stage == .asking }
