@@ -52,6 +52,12 @@ export function docState(g: Graph, rows: Map<string, Row>, doc: string): string 
   return list.some(Boolean) ? '学习中' : '未开始'
 }
 
+/** 在一篇文档的全文里加上直接前置，已有的不重复。names 是文档名。 */
+export function withPrereqs(text: string, names: string[]): string {
+  const now = prereqNames(parseDoc(text).meta), more = names.filter((n) => !now.includes(n))
+  return more.length ? withMeta(text, { prerequisites: [...now, ...more].map((n) => `[[${n}]]`) }) : text
+}
+
 export function setPrereqs(vault: string, config: Config, file: string, others: string[], remove = false): string[] {
   if (!others.length) throw new Error('请写明前置知识的文档')
   const { root, abs, rel } = insideVault(vault, file)

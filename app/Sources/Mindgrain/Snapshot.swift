@@ -19,6 +19,7 @@ enum Snapshot {
         if parts.isEmpty || parts.contains("review") { await reviewing() }
         if parts.isEmpty || parts.contains("notch") { await notch() }
         if let i = parts.firstIndex(of: "page"), parts.count > 1, let pid = Int32(parts[i + 1]) { await page(pid) }
+        if parts.isEmpty || parts.contains("side") { await sideways() }
         if parts.isEmpty || parts.contains("keys") { await hotkeys() }
         if parts.isEmpty || parts.contains("copy") { await formats() }
         if parts.isEmpty || parts.contains("ask") { await asking() }
@@ -127,6 +128,63 @@ enum Snapshot {
             for (a, c) in old where k.combos[a] != c { k.set(a, c) }
             k.run = run
             d.settingsWindow?.close()
+        }
+        /// 旁路：拖选、点“记为前置”、单独弄懂、分别成文。
+        func sideways() async {
+            await wait { r.stage == .asking }
+            d.nav.pinned = true
+            d.show(.capture)
+            await c.add(text: "Copy-on-write lets fork() share physical pages via the page table until one process writes.", image: nil, source: Source(app: "Google Chrome", title: "fork(2)", url: "https://man7.org/x"))
+            c.question = "这是什么意思？请用到“页表”和 inode 这两个词"
+            c.ask()
+            await wait { c.asked == nil }
+            try? await Task.sleep(for: .milliseconds(300))
+            func mark(_ term: String, _ shot: String?) async {
+                d.panel.makeKey()
+                guard let v = texts(d.panel.contentView!).last(where: { $0.string.contains(term) && $0.string.count > 60 }), let l = v.layoutManager, let box = v.textContainer else { return print("没找到“\(term)”") }
+                let r = l.boundingRect(forGlyphRange: l.glyphRange(forCharacterRange: (v.string as NSString).range(of: term), actualCharacterRange: nil), in: box)
+                func mouse(_ t: NSEvent.EventType, _ p: NSPoint) {
+                    if let e = NSEvent.mouseEvent(with: t, location: v.convert(p, to: nil), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: d.panel.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) { NSApp.postEvent(e, atStart: false) }
+                }
+                mouse(.leftMouseDown, NSPoint(x: r.minX + 1, y: r.midY)); mouse(.leftMouseDragged, NSPoint(x: r.maxX - 1, y: r.midY)); mouse(.leftMouseUp, NSPoint(x: r.maxX - 1, y: r.midY))
+                try? await Task.sleep(for: .milliseconds(300))
+                guard let b = v.subviews.first(where: { $0 is NSButton }) else { return print("选中“\((v.string as NSString).substring(with: v.selectedRange()))”，没有浮出按钮") }
+                if let shot { await save(shot, after: 100) }
+                let p = NSPoint(x: b.frame.midX, y: b.frame.midY)
+                mouse(.leftMouseDown, p); mouse(.leftMouseUp, p)
+                try? await Task.sleep(for: .milliseconds(500))
+            }
+            await mark("页表", "s1-选中")
+            await mark("inode", nil)
+            print("前置：\(c.side.notes.map { "\($0.term) → \($0.path ?? "待学") 相近 \($0.maybe)" })，错误 \(c.side.error ?? "无")")
+            await save("s2-记下")
+            let main = c.current!
+            c.open(nil)
+            await save("s3-待整理")
+            guard let item = c.side.of(main.owner).first(where: { $0.item != nil })?.item else { return print("没有待学的") }
+            c.study(item)
+            await save("s4-单独弄懂")
+            c.ask()
+            await wait { c.asked == nil }
+            await save("s5-独立讲解")
+            // 先写主卡，再写前置
+            c.open(main)
+            c.makeDraft()
+            await wait { !c.drafting && !c.attaching }
+            await save("s6-主卡草稿")
+            c.write()
+            await wait { c.saved != nil || c.error != nil }
+            let card = c.saved ?? ""
+            await save("s7-主卡写好")
+            c.study(item)
+            c.makeDraft()
+            await wait { !c.drafting && !c.attaching }
+            await save("s8-前置草稿")
+            print("前置成稿《\(c.title)》\n\(c.body)")
+            c.write()
+            await wait { c.saved != nil || c.error != nil }
+            print("写入 \(c.saved ?? "")，错误 \(c.error ?? "无")，旁路还剩 \(c.side.notes.count)")
+            print("主卡元数据：\((try? String(contentsOfFile: d.review.vault + "/" + card, encoding: .utf8))?.prefix(330) ?? "读不到 \(card)")")
         }
         /// 从指定浏览器进程取选中位置附近的正文。
         func page(_ pid: Int32) async {

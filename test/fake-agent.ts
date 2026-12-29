@@ -18,6 +18,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   send({ id: 'perm', method: 'session/request_permission', params: { options: [{ optionId: 'y', kind: 'allow_once' }, { optionId: 'n', kind: 'reject_once' }] } })
   if (params.prompt[1]) log(`image ${params.prompt[1].mimeType}`)
   if (text.includes('在电脑上看到')) log(`context ${/<网页里选中位置前后的内容>\n(.*)/.exec(text)?.[1] ?? '无'}`)
+  if (text.includes('整理成知识库里的一张卡片') && text.includes('独立的知识点')) log('独立写')
   if (text.includes('只输出编号')) { log(`pick ${text.includes('<题目>') ? '清单' : '追问'}`); say(text.includes('挑不出') ? '无' : `${/^(\d+) 乙是什么$/m.exec(text)?.[1] ?? 3} 99`) }
   else if (text.includes('现在回答用户的问题')) {
     log(`notes ${[...text.matchAll(/<笔记 编号="(\d+)" 题目="(.+?)">/g)].map((m) => `${m[1]}${m[2]}`).join(',')}${text.includes('<之前的对话>') ? ' 带对话' : ''}`)
@@ -28,6 +29,8 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   else if (text.includes('改个更好的题目')) say('1. 新题目一\n- 新题目二\n')
   else if (text.includes('挂到目录文档里')) say(`<<<<<<< 原文\n  - [[戊是什么]]\n=======\n${text.includes('乱挂') ? '' : '  - [[戊是什么]]\n'}  - [[丁 是什么]]\n>>>>>>> 改为`)
   else if (text.includes('修改一篇笔记')) say(`<<<<<<< 原文\n${text.includes('对不上') ? '没有这句' : '甲是什么的答案'}\n=======\n更好的答案\n>>>>>>> 改为`)
+  else if (text.includes('等一下')) { held = id; return void say('慢慢说') }
+  else if (text.includes('独立的知识点')) { log('独立讲'); say('它本身是……') }
   else if (text.includes('在电脑上看到')) say('这是丁')
   else if (text.includes('再问')) say(text.includes('在电脑上') ? '新会话' : '同一会话')
   else if (text.includes('乱答')) say('我觉得还行')

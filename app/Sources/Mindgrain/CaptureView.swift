@@ -3,6 +3,7 @@ import SwiftUI
 struct CaptureView: View {
     @ObservedObject private var keys = HotKeys.shared
     @ObservedObject var capture: Capture
+    @ObservedObject var side: Side
     let shoot: () -> Void
     let openNote: (String) -> Void
     let undoWrite: () async throws -> Void
@@ -44,18 +45,19 @@ struct CaptureView: View {
         }
         ScrollView {
             VStack(alignment: .leading, spacing: 10) {
-                ForEach(capture.items) { c in
+                ForEach(capture.sorted, id: \.item.id) { c, child in
                     HStack(alignment: .firstTextBaseline) {
                         Button { capture.open(c) } label: {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(c.label).lineLimit(1)
-                                Text(c.temp ? "知识库 · 下次问知识库时清掉" : [c.app, c.title].filter { !$0.isEmpty }.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                Text(child ? "前置" : c.concept != nil ? "前置 · 来自 \(c.concept?.from ?? "")" : c.temp ? "知识库 · 下次问知识库时清掉" : [c.app, c.title].filter { !$0.isEmpty }.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                             }
                             .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                         Button("不留") { capture.discard(c) }.buttonStyle(.link)
                     }
+                    .padding(.leading, child ? 18 : 0)
                 }
             }
         }
@@ -63,8 +65,11 @@ struct CaptureView: View {
 
     @ViewBuilder private func chat(_ c: Captured) -> some View {
         HStack {
-            Button { capture.open(nil) } label: { Image(systemName: "chevron.left") }.buttonStyle(.borderless).help("返回待整理")
+            let up = capture.parent(c)
+            Button { capture.open(up) } label: { HStack(spacing: 4) { Image(systemName: "chevron.left"); if let up { Text(up.label).lineLimit(1) } } }
+                .buttonStyle(.borderless).help(up == nil ? "返回待整理" : "回到原来的问题")
             if let u = URL(string: c.url), !c.url.isEmpty { Link(c.title.isEmpty ? c.url : c.title, destination: u).lineLimit(1) }
+            else if c.concept != nil { Text(up == nil ? "前置 · 来自 \(c.concept?.from ?? "")" : "的前置").lineLimit(1).foregroundStyle(.secondary) }
             else if c.notes != nil { Text("问知识库").foregroundStyle(.secondary) }
             else { Text([c.app, c.title].filter { !$0.isEmpty }.joined(separator: " · ")).lineLimit(1).foregroundStyle(.secondary) }
             Spacer()
@@ -76,17 +81,22 @@ struct CaptureView: View {
                     if let i = c.image, let img = NSImage(contentsOfFile: i) {
                         Image(nsImage: img).resizable().scaledToFit().frame(maxHeight: 180, alignment: .leading)
                     }
-                    if !c.text.isEmpty && c.notes == nil {
+                    if let k = c.concept {
+                        RichText(text: c.text, style: .title)
+                        if !k.quote.isEmpty { RichText(text: "遇到它的地方：\(k.quote)", style: .raw) }
+                        if c.talk.isEmpty { SideMaybe(side: side, item: c.id, openNote: openNote) { capture.open(capture.parent(c)) } }
+                    }
+                    if !c.text.isEmpty && c.notes == nil && c.concept == nil {
                         Text(c.text).lineLimit(c.talk.isEmpty ? 12 : 4).foregroundStyle(.secondary).padding(.leading, 10)
                             .overlay(alignment: .leading) { Rectangle().fill(.tertiary).frame(width: 2) }
                     }
                     ForEach(Array(c.talk.enumerated()), id: \.offset) { _, t in
-                        turn(t.mine, t.text, c.notes)
+                        turn(t.mine, t.text, c.notes, of: c)
                         if let n = c.notes, !t.mine { sources(t.cited, n) }
                     }
                     if let a = capture.asked, capture.askedID == c.id {
                         turn(true, a)
-                        if !capture.reply.isEmpty { turn(false, capture.reply, capture.reading) }
+                        if !capture.reply.isEmpty { turn(false, capture.reply, capture.reading, of: c) }
                         HStack {
                             ProgressView().controlSize(.small)
                             if c.notes != nil && capture.reply.isEmpty {
@@ -109,6 +119,7 @@ struct CaptureView: View {
         }
         errorLine
         page(c)
+        SideBar(side: side, owner: c.owner, openNote: openNote, study: capture.study)
         HStack {
             TextField(c.notes != nil ? "接着问" : c.talk.isEmpty ? "想问什么？例如：这是什么意思" : "接着问，或用自己的话说一遍", text: $capture.question)
                 .textFieldStyle(.roundedBorder).focused($focused).onSubmit(capture.ask).disabled(capture.drafting)
@@ -144,8 +155,11 @@ struct CaptureView: View {
         .onChange(of: c.id) { capture.showPage = false }
     }
 
-    private func turn(_ mine: Bool, _ text: String, _ notes: [String]? = nil) -> some View {
-        RichText(text: text, style: mine ? .strong : .normal, notes: mine ? 0 : notes?.count ?? 0)
+    private func turn(_ mine: Bool, _ text: String, _ notes: [String]? = nil, of c: Captured? = nil) -> some View {
+        // 问知识库的第一个回答写完才有记录，之前还不能记
+        let owner = mine || c?.id.isEmpty != false ? nil : c?.owner
+        return RichText(text: text, style: mine ? .strong : .normal, notes: mine ? 0 : notes?.count ?? 0,
+                        onMark: owner.map { o in { side.add(o, $0, $1) } }, marks: owner.map { side.of($0).map(\.term) } ?? [])
     }
 
     /// 回答下面列出引用的笔记，点开就是原文；没引用也说清楚。
@@ -190,6 +204,14 @@ struct CaptureView: View {
             }
             .font(.caption).foregroundStyle(.secondary)
         }
+        if let c = capture.current {
+            SideBar(side: side, owner: c.owner, openNote: openNote)
+            let ready = side.of(c.owner).filter { $0.path != nil }.count, to = side.owners(c.id).compactMap(\.owner.path)
+            if ready > 0 || !to.isEmpty {
+                Text([ready > 0 ? "写入时会记上已有的 \(ready) 个前置" : "", to.isEmpty ? "" : "同时更新《\(to.map(noteName).joined(separator: "》《"))》，把这篇记为它的前置"].filter { !$0.isEmpty }.joined(separator: "；"))
+                    .font(.caption).foregroundStyle(.secondary).lineLimit(2)
+            }
+        }
         TextEditor(text: $capture.body).font(.system(.callout, design: .monospaced)).scrollContentBackground(.hidden)
             .padding(6).background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 8))
         errorLine
@@ -205,6 +227,11 @@ struct CaptureView: View {
         Text("已写入知识库").font(.title3.weight(.semibold))
         Text(path).foregroundStyle(.secondary).textSelection(.enabled)
         Text("明天开始复习。").foregroundStyle(.secondary)
+        let left = side.of(Side.Owner(path: path)).filter { $0.item != nil }
+        if !left.isEmpty {
+            Text("还有 \(left.count) 个前置待学，可以现在接着弄懂，也可以以后从待整理里打开：").foregroundStyle(.secondary)
+            SideBar(side: side, owner: Side.Owner(path: path), openNote: openNote, study: capture.study)
+        }
         errorLine
         HStack {
             Button("在 Obsidian 里打开") { openNote(path) }

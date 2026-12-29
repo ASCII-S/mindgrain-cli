@@ -14,6 +14,8 @@ struct Captured: Identifiable {
     /// 网页里选中位置前后的正文，以及带不带上
     let context: String?
     let contextOn: Bool
+    /// 旁路记下的前置：在哪里、哪句话里遇到的
+    let concept: (from: String, quote: String)?
     init?(_ j: JSON) {
         guard let id = j["id"] as? String else { return nil }
         let s = j["source"] as? JSON ?? [:]
@@ -26,10 +28,12 @@ struct Captured: Identifiable {
         temp = j["temp"] as? Bool ?? false
         let page = j["context"] as? JSON
         context = page?["text"] as? String
+        concept = (j["concept"] as? JSON).map { ($0["from"] as? String ?? "", $0["quote"] as? String ?? "") }
         contextOn = page != nil && page?["off"] as? Bool != true
     }
     /// 刚开始问知识库，核心那边还没有记录
     static let asking = Captured(["id": "", "notes": [String](), "temp": true])!
+    var owner: Side.Owner { Side.Owner(id: id, title: label) }
     var label: String { text.isEmpty ? "截图" : String(text.prefix(80)).replacingOccurrences(of: "\n", with: " ") }
 }
 
@@ -68,13 +72,39 @@ final class Capture: ObservableObject {
     private var attach: JSON?
     private var attachRun = 0
 
-    let core: Core
-    init(_ core: Core) { self.core = core }
+    let core: Core, side: Side
+    init(_ core: Core) {
+        self.core = core
+        side = Side(core)
+        side.changed = { [weak self] in self?.show($0) }
+    }
 
     func refresh() async {
-        do { items = (try await core.call("capture_list")["items"] as? [JSON] ?? []).compactMap(Captured.init) }
+        do { let r = try await core.call("capture_list"); side.load(r); show(r) }
         catch { self.error = error.localizedDescription }
     }
+    private func show(_ r: JSON) {
+        items = (r["items"] as? [JSON] ?? []).compactMap(Captured.init)
+        // 记了前置的问知识库会随之留下
+        if asked == nil, let c = items.first(where: { $0.id == current?.id }) { current = c }
+    }
+    /// 前置排在它的主人下面，缩进显示。
+    var sorted: [(item: Captured, child: Bool)] {
+        var out: [(Captured, Bool)] = [], used = Set<String>()
+        for c in items where !side.owners(c.id).contains(where: { n in items.contains { $0.id == n.owner.id } }) {
+            out.append((c, false))
+            for n in side.of(c.owner) { if let i = n.item, used.insert(i).inserted, let x = items.first(where: { $0.id == i }) { out.append((x, true)) } }
+        }
+        return out + items.filter { i in !out.contains { $0.0.id == i.id } }.map { ($0, false) }
+    }
+    /// 去单独弄懂一个前置；还没聊过就先帮忙把问题写好。
+    func study(_ id: String) {
+        guard let c = items.first(where: { $0.id == id }) else { return }
+        open(c)
+        if c.talk.isEmpty { question = "\(c.text)是什么？" }
+    }
+    /// 从前置回到它的主人。
+    func parent(_ c: Captured) -> Captured? { side.owners(c.id).lazy.compactMap { n in self.items.first { $0.id == n.owner.id } }.first }
 
     /// 正在取网页内容；提问要等它取完
     @Published var readingPage = false

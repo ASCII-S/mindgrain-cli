@@ -14,6 +14,8 @@ export type Captured = {
   source?: { app?: string; title?: string; url?: string }
   /** 网页里选中位置前后的正文；off 表示用户不让带上 */
   context?: { text: string; off?: boolean }
+  /** 旁路记下的前置知识：text 是这个知识点，这里是在哪里、哪句话里遇到的 */
+  concept?: { from: string; quote: string }
   /** cited：这段回答引用了 notes 里的第几篇，从 1 开始 */
   talk: { from: 'user' | 'agent'; text: string; cited?: number[] }[]
   /** 问知识库时才有：给 AI 看过的笔记，顺序就是编号 */
@@ -35,12 +37,12 @@ export function save(c: Captured): Captured {
 }
 
 /** image 是临时截图，移到收集箱里保存。 */
-export function add(input: { text?: string; image?: string; source?: Captured['source'] }): Captured {
+export function add(input: { text?: string; image?: string; source?: Captured['source']; concept?: Captured['concept'] }): Captured {
   const text = input.text?.trim()
   if (!text && !input.image) throw new Error('没有可以收下的内容')
   const now = new Date()
   const id = `${now.toISOString().replace(/\D/g, '').slice(0, 14)}-${randomBytes(2).toString('hex')}`
-  const c: Captured = { id, created: now.toISOString(), ...(text && { text }), ...(input.source && { source: input.source }), talk: [] }
+  const c: Captured = { id, created: now.toISOString(), ...(text && { text }), ...(input.source && { source: input.source }), ...(input.concept && { concept: input.concept }), talk: [] }
   if (input.image) {
     fs.mkdirSync(dir(), { recursive: true, mode: 0o700 })
     c.image = path.join(dir(), `${id}.png`)
@@ -59,6 +61,7 @@ export function keep(id: string): Captured {
   return temp ? save(c) : c
 }
 
+export const has = (id: string) => fs.existsSync(file(id))
 export function get(id: string): Captured {
   if (!fs.existsSync(file(id))) throw new Error(`没有这条收集：${id}`)
   return JSON.parse(fs.readFileSync(file(id), 'utf8')) as Captured

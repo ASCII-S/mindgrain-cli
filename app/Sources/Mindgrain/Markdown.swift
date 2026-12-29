@@ -9,9 +9,13 @@ struct RichText: NSViewRepresentable {
     /// 大于 0 时，[2]、[1, 3] 里不超过它的编号变成可以点的链接
     var notes = 0
     static let note = "mindgrain-note"
+    /// 有它时，选中一个词会浮出“记为前置”；给出选中的词和它所在的句子
+    var onMark: ((String, String) -> Void)?
+    /// 已经记过的词，在第一次出现的地方加下划线
+    var marks: [String] = []
 
     final class Coordinator: NSObject, NSTextViewDelegate {
-        var shown: (String, Style, Int)?
+        var shown: (String, Style, Int, [String])?
         var open: OpenURLAction?
         func textView(_ v: NSTextView, clickedOnLink link: Any, at i: Int) -> Bool {
             guard let url = link as? URL ?? (link as? String).flatMap(URL.init(string:)) else { return false }
@@ -25,7 +29,64 @@ struct RichText: NSViewRepresentable {
         override func mouseDown(with e: NSEvent) {
             if window?.isKeyWindow == false { window?.makeKey() }
             window?.makeFirstResponder(self)
+            chip.removeFromSuperview()
+            // 这里会一直等到松开鼠标
             super.mouseDown(with: e)
+            offer()
+        }
+
+        var onMark: ((String, String) -> Void)?
+        private lazy var chip: NSButton = {
+            let b = NSButton(title: "记为前置", target: self, action: #selector(mark))
+            b.isBordered = false
+            b.wantsLayer = true
+            b.layer?.backgroundColor = NSColor.controlAccentColor.cgColor
+            b.layer?.cornerRadius = 6
+            b.attributedTitle = NSAttributedString(string: "记为前置", attributes: [.font: NSFont.systemFont(ofSize: 11, weight: .medium), .foregroundColor: NSColor.white])
+            b.frame.size = CGSize(width: 64, height: 21)
+            return b
+        }()
+        /// 只对一个词或短语有意义，选中一大段多半是要复制
+        private var picked: (term: String, quote: String)? {
+            let r = selectedRange(), all = string as NSString
+            guard onMark != nil, r.length > 0, r.length <= 60 else { return nil }
+            let term = all.substring(with: r).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !term.isEmpty, !term.contains("\n") else { return nil }
+            let ends = CharacterSet(charactersIn: "。！？\n")
+            let a = all.rangeOfCharacter(from: ends, options: .backwards, range: NSRange(location: 0, length: r.location))
+            let b = all.rangeOfCharacter(from: ends, range: NSRange(location: r.upperBound, length: all.length - r.upperBound))
+            let from = a.location == NSNotFound ? 0 : a.upperBound, to = b.location == NSNotFound ? all.length : b.upperBound
+            return (term, all.substring(with: NSRange(location: from, length: to - from)).trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+        /// 放在选中文字的下面；下面放不下就放上面，只有一行时放右边。
+        func offer() {
+            guard picked != nil, let l = layoutManager, let box = textContainer else { return chip.removeFromSuperview() }
+            let r = l.boundingRect(forGlyphRange: l.glyphRange(forCharacterRange: selectedRange(), actualCharacterRange: nil), in: box), s = chip.frame.size
+            var p = NSPoint(x: min(max(0, r.minX), bounds.width - s.width), y: r.maxY + 2)
+            if p.y + s.height > bounds.height { p.y = r.minY - s.height - 2 }
+            if p.y < 0 { p = NSPoint(x: min(r.maxX + 6, bounds.width - s.width), y: max(0, r.midY - s.height / 2)) }
+            chip.setFrameOrigin(p)
+            addSubview(chip)
+        }
+        @objc func mark() {
+            guard let p = picked else { return }
+            chip.removeFromSuperview()
+            setSelectedRange(NSRange(location: selectedRange().upperBound, length: 0))
+            onMark?(p.term, p.quote)
+        }
+        override func menu(for e: NSEvent) -> NSMenu? {
+            let m = super.menu(for: e)
+            if picked != nil {
+                let i = NSMenuItem(title: "记为前置", action: #selector(mark), keyEquivalent: "")
+                i.target = self
+                m?.insertItem(i, at: 0)
+                m?.insertItem(.separator(), at: 1)
+            }
+            return m
+        }
+        override func setSelectedRanges(_ r: [NSValue], affinity: NSSelectionAffinity, stillSelecting: Bool) {
+            super.setSelectedRanges(r, affinity: affinity, stillSelecting: stillSelecting)
+            if r.allSatisfy({ $0.rangeValue.length == 0 }) { chip.removeFromSuperview() }
         }
     }
 
@@ -49,10 +110,15 @@ struct RichText: NSViewRepresentable {
     func updateNSView(_ v: NSTextView, context: Context) {
         let c = context.coordinator
         c.open = context.environment.openURL
-        if let s = c.shown, s == (text, style, notes) { return }
-        c.shown = (text, style, notes)
+        (v as? Field)?.onMark = onMark
+        if let s = c.shown, s == (text, style, notes, marks) { return }
+        c.shown = (text, style, notes, marks)
         let selected = v.selectedRanges
-        let out = Markdown.render(text, style, notes: notes)
+        let out = NSMutableAttributedString(attributedString: Markdown.render(text, style, notes: notes))
+        for m in marks where !m.isEmpty {
+            let r = (out.string as NSString).range(of: m, options: .caseInsensitive)
+            if r.location != NSNotFound { out.addAttributes([.underlineStyle: NSUnderlineStyle([.single, .patternDot]).rawValue, .underlineColor: NSColor.systemOrange.withAlphaComponent(0.8)], range: r) }
+        }
         v.textStorage?.setAttributedString(out)
         // 边输出边选文字时，选中的部分不丢
         if selected.allSatisfy({ $0.rangeValue.upperBound <= out.length }) { v.selectedRanges = selected }

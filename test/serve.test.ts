@@ -231,3 +231,55 @@ test('选词时带上网页里前后的内容；可以去掉，改动后重新�
   assert.match(s.log(), /context 无/)
   assert.deepEqual((await s.call('capture_context', { id: c.id })).result.context, { text: '前文【选中：丁】后文' })
 })
+
+test('旁路：回答途中就能记前置；已有的直接关联，没有的独立去学；先写哪张都会连上，撤回能还原', async (t) => {
+  const s = start(t)
+  const read = (f: string) => fs.readFileSync(path.join(s.vault, f), 'utf8')
+  const c = (await s.call('capture_new', { text: '主题' })).result, owner = { id: c.id, title: '主题' }
+  // agent 正在回答时也立刻记下，回答保存时不丢
+  let marked: any
+  s.on((e) => { if (e.text === '慢慢说') void s.call('side_add', { owner, term: '甲', quote: '这里用到甲。' }).then((r) => { marked = r.result; s.send({ method: 'stop', params: { role: 'ask' } }) }) })
+  await s.call('capture_ask', { id: c.id, text: '等一下' })
+  s.on(() => {})
+  assert.deepEqual(marked.side.map((n: any) => [n.term, n.path, n.item]), [['甲', '甲是什么.md', undefined]], '库里已有，直接关联')
+  assert.equal((await s.call('side_add', { owner, term: '甲是什么' })).result.side.length, 1, '同一个不重复记')
+
+  const two = (await s.call('side_add', { owner, term: 'broadcast（广播）', quote: '不支持 broadcast（广播）。' })).result
+  const n = two.side[1], item = two.items.find((i: any) => i.id === n.item)
+  assert.deepEqual(item.concept, { from: '主题', quote: '不支持 broadcast（广播）。' })
+  await s.call('capture_ask', { id: n.item, text: '是什么' })
+  assert.match(s.log(), /独立讲/)
+
+  // 先写主卡：已有的前置写进去，没学的继续留着
+  const text = '---\ndoc: card\nprerequisites:\n---\n正文\n'
+  await s.call('write', { draft: { title: '主题怎么用', folder: '.', text }, id: c.id })
+  assert.match(read('主题怎么用.md'), /prerequisites:\n {2}- "\[\[甲是什么\]\]"/)
+  assert.deepEqual((await s.call('capture_list')).result.side.map((x: any) => [x.term, x.owner.path]), [['broadcast（广播）', '主题怎么用.md']])
+  // 主卡改名，关系跟着走；再写前置，主卡补上
+  await s.call('write', { plan: (await s.call('plan_rename', { path: '主题怎么用.md', title: '主题' })).result.plan })
+  const d = (await s.call('draft', { id: n.item })).result
+  assert.match(s.log(), /独立写/)
+  await s.call('write', { draft: { ...d, title: '广播是什么', folder: '.' }, id: n.item })
+  assert.match(read('主题.md'), /甲是什么[\s\S]*\[\[广播是什么\]\]/)
+  assert.equal((await s.call('capture_list')).result.side.length, 0)
+  await s.call('undo_write')
+  assert.doesNotMatch(read('主题.md'), /广播/)
+  const back = (await s.call('capture_list')).result
+  assert.deepEqual([back.side.length, back.items.length], [1, 1])
+})
+
+test('旁路：主人是已有文档也能用；相近的由用户认；去掉时没聊过的一并清掉', async (t) => {
+  const s = start(t), a = { path: '甲是什么.md', title: '甲是什么' }, b = { path: '乙是什么.md', title: '乙是什么' }
+  assert.match((await s.call('side_add', { owner: a, term: '甲' })).error, /就是正在学的/)
+  fs.writeFileSync(path.join(s.vault, '页表如何工作.md'), '---\ndoc: card\n---\n页表\n')
+  const one = (await s.call('side_add', { owner: a, term: '页表', quote: 'x' })).result
+  assert.deepEqual(one.side[0].maybe, ['页表如何工作.md'])
+  const both = (await s.call('side_add', { owner: b, term: '页表', quote: 'y' })).result
+  assert.equal(both.items.length, 1, '别处记过的共用一条')
+  await s.call('side_remove', { key: both.side[1].key })
+  assert.equal((await s.call('capture_list')).result.items.length, 1)
+  const linked = (await s.call('side_link', { key: one.side[0].key, path: '页表如何工作.md' })).result
+  assert.deepEqual([linked.side[0].path, linked.items.length], ['页表如何工作.md', 0])
+  const z = (await s.call('side_add', { owner: a, term: '戊', quote: '' })).result.side[1]
+  assert.equal((await s.call('side_remove', { key: z.key })).result.items.length, 0)
+})

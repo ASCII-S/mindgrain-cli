@@ -51,7 +51,7 @@ final class Review: ObservableObject {
     let core: Core
     /// 要去别的窗口时调用
     var leave: () -> Void = {}
-    private var vault = ""
+    private(set) var vault = ""
     private var more = false
     private var loadedOn = ""
 
