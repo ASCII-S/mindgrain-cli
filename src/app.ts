@@ -9,7 +9,7 @@ export type AgentSpec = { id: string; name: string; command: string[] }
 export const ROLES = ['review', 'ask', 'write'] as const
 export type Role = (typeof ROLES)[number]
 export type Choice = { agent: string; model?: string }
-export type AppConfig = { vault?: string; agents: AgentSpec[]; use: Record<Role, Choice> }
+export type AppConfig = { vault?: string; /** 用过的知识库，方便切换 */ vaults?: string[]; agents: AgentSpec[]; use: Record<Role, Choice> }
 
 const PRESETS: AgentSpec[] = [
   { id: 'agy', name: 'Antigravity', command: ['agy', 'acp'] },
@@ -27,6 +27,7 @@ export function validateApp(raw: Partial<AppConfig>): AppConfig {
   const c = { ...raw, agents: raw.agents ?? PRESETS, use: { ...DEFAULT_USE, ...raw.use } }
   const bad = (m: string): never => { throw new Error(`设置有误：${m}`) }
   if (c.vault !== undefined && typeof c.vault !== 'string') bad('vault 应为文件夹路径')
+  if (c.vaults !== undefined && (!Array.isArray(c.vaults) || !c.vaults.every((v) => typeof v === 'string'))) bad('vaults 应为文件夹路径的列表')
   if (!Array.isArray(c.agents) || !c.agents.length) bad('至少要有一个 agent')
   for (const a of c.agents) {
     if (typeof a?.id !== 'string' || !a.id || typeof a.name !== 'string' || !a.name.trim()) bad('agent 要有 id 和名称')

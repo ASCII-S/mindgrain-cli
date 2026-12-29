@@ -53,6 +53,8 @@ final class Review: ObservableObject {
     let core: Core
     /// 要去别的窗口时调用
     var leave: () -> Void = {}
+    /// 换了知识库，别的页面跟着清空
+    var switched: () -> Void = {}
     private(set) var vault = ""
     /// 外部库：只新建文档，不改原有的，所以不显示修改入口
     @Published private(set) var external = false
@@ -229,6 +231,17 @@ final class Review: ObservableObject {
         if let path = path ?? question?.path { openInObsidian("\(vault)/\(path)") }
     }
 
+    private func use(_ path: String) async throws {
+        _ = try await core.call("set_vault", ["path": path])
+        switched()
+        await load()
+    }
+    /// 换到用过的知识库。
+    func switchVault(_ path: String, _ done: @escaping () -> Void) {
+        guard path != vault else { return }
+        Task { do { try await use(path) } catch { self.error = error.localizedDescription }; done() }
+    }
+
     func chooseVault(_ done: @escaping () -> Void = {}) {
         leave()
         NSApp.activate()
@@ -245,7 +258,7 @@ final class Review: ObservableObject {
                     guard Self.confirmInit(url.lastPathComponent, p) else { return }
                     _ = try await core.call("init_vault", ["path": url.path])
                 }
-                _ = try await core.call("set_vault", ["path": url.path]); await load(); done()
+                try await use(url.path); done()
             }
             catch { self.error = error.localizedDescription }
         }

@@ -8,6 +8,7 @@ final class Settings: ObservableObject {
     static let roles = [("review", "复习评判", "要快"), ("ask", "提问讲解", "要快，截图需要支持图片"), ("write", "起草和修改", "可以慢一点，写得更好")]
 
     @Published var vault = ""
+    @Published var vaults: [String] = []
     @Published var agents: [Agent] = []
     @Published var use: [String: (agent: String, model: String)] = [:]
     @Published var models: [String: [Model]] = [:]
@@ -28,6 +29,7 @@ final class Settings: ObservableObject {
         do {
             let r = try await core.call("settings")
             vault = r["vault"] as? String ?? ""
+            vaults = r["vaults"] as? [String] ?? []
             agents = (r["agents"] as? [JSON] ?? []).map {
                 Agent(id: $0["id"] as? String ?? "", name: $0["name"] as? String ?? "", command: ($0["command"] as? [String] ?? []).joined(separator: " "))
             }
@@ -64,12 +66,21 @@ final class Settings: ObservableObject {
 
 struct SettingsView: View {
     @ObservedObject var settings: Settings
+    let switchVault: (String) -> Void
     let chooseVault: () -> Void
 
     var body: some View {
         Form {
             Section("知识库") {
-                HStack { Text(settings.vault.isEmpty ? "还没有选择" : settings.vault).lineLimit(1).truncationMode(.head); Spacer(); Button("更换…", action: chooseVault) }
+                HStack {
+                    if settings.vaults.isEmpty { Text("还没有选择"); Spacer() } else {
+                        Picker("当前知识库", selection: Binding(get: { settings.vault }, set: switchVault)) {
+                            ForEach(settings.vaults, id: \.self) { Text(($0 as NSString).lastPathComponent).tag($0) }
+                        }
+                    }
+                    Button("添加…", action: chooseVault).help("选一个已有的，或新建一个空文件夹从头开始")
+                }
+                if !settings.vault.isEmpty { Text(settings.vault).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.head) }
                 Toggle("开机时启动", isOn: Binding(get: { settings.login }, set: settings.setLogin))
             }
             HotKeysSection()

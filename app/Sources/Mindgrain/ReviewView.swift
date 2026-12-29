@@ -97,12 +97,13 @@ struct ReviewView: View {
     }
 
     @ViewBuilder private var finished: some View {
-        let empty = review.summary["no_questions"] != nil
-        Text(empty ? "这个知识库还没有可以复习的问题" : "今天的量做完了").font(.title3.weight(.semibold))
+        let empty = review.summary["no_questions"] != nil, blank = empty && review.summary["documents_without_questions"] as? Int == 0
+        Text(blank ? "知识库还是空的，从提问开始" : empty ? "这个知识库还没有可以复习的问题" : "今天的量做完了").font(.title3.weight(.semibold))
         if let t = review.summary["total"] as? [String: Int] {
             Text("学习中 \(t["learning"] ?? 0)，已掌握 \(t["mastered"] ?? 0)，未开始 \(t["unstarted"] ?? 0)").foregroundStyle(.secondary)
         }
-        if empty { Text("先让 agent 给笔记出题，再回来复习。").foregroundStyle(.secondary) }
+        if blank { Text("在任何地方选中文字，按提问的快捷键；聊明白后点“沉淀成卡片”，第二天就会在这里考你。").foregroundStyle(.secondary) }
+        else if empty { Text("先让 agent 给笔记出题，再回来复习。").foregroundStyle(.secondary) }
         ScrollView {
             VStack(alignment: .leading, spacing: 8) {
                 ForEach(Array(review.today.enumerated()), id: \.offset) { _, r in

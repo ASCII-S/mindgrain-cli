@@ -27,7 +27,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     if (text.includes('空着')) { held = id; return void say(' ') }
     say('乙是这样 [1]，'); say('另见 [1, 2] 和 [77]')
   }
-  else if (text.includes('整理成知识库里的一张卡片')) say(`标题：丁/是什么\n${text.includes('<目录>') ? '目录：A/Topic.md\n' : ''}文件夹：${text.includes('用户对上一稿') ? '不存在' : 'A'}\n=====全文=====\n---\nprerequisites: ["[[甲是什么]]"]\n---\n# 简略回答\n${text.includes('写作规则') ? '按规则' : ''}${/乙是这样 .*/.exec(text)?.[0] ?? ''}丁的答案`)
+  else if (text.includes('整理成知识库里的一张卡片')) say(`标题：丁/是什么\n${text.includes('要新主题') ? '目录：新主题\n新主题：**合同法**\n新主题上级：写错了.md\n新主题目的：弄懂合同。\n' : text.includes('<目录>') ? '目录：A/Topic.md\n' : ''}文件夹：${text.includes('用户对上一稿') ? '不存在' : 'A'}\n=====全文=====\n---\nprerequisites: ["[[甲是什么]]"]\n---\n# 简略回答\n${text.includes('写作规则') ? '按规则' : ''}${/乙是这样 .*/.exec(text)?.[0] ?? ''}丁的答案`)
   else if (text.includes('改个更好的题目')) say('1. 新题目一\n- 新题目二\n')
   else if (text.includes('挂到目录文档里')) say(`<<<<<<< 原文\n  - [[戊是什么]]\n=======\n${text.includes('乱挂') ? '' : '  - [[戊是什么]]\n'}  - [[丁 是什么]]\n>>>>>>> 改为`)
   else if (text.includes('修改一篇笔记')) say(`<<<<<<< 原文\n${text.includes('对不上') ? '没有这句' : '甲是什么的答案'}\n=======\n更好的答案\n>>>>>>> 改为`)

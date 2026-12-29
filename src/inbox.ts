@@ -17,11 +17,13 @@ export type Captured = {
   /** 旁路记下的前置知识：text 是这个知识点，这里是在哪里、哪句话里遇到的 */
   concept?: { from: string; quote: string }
   /** 后台提前起草好的一稿，等用户确认；talk 是起草时聊了几句，之后又聊过就作废 */
-  ahead?: { talk: number; draft: Record<string, unknown> }
+  ahead?: { talk: number; vault?: string; draft: Record<string, unknown> }
   /** cited：这段回答引用了 notes 里的第几篇，从 1 开始 */
   talk: { from: 'user' | 'agent'; text: string; cited?: number[] }[]
   /** 问知识库时才有：给 AI 看过的笔记，顺序就是编号 */
   notes?: string[]
+  /** 内容来自哪个知识库；自己收下的没有，哪个库都能用 */
+  vault?: string
   /** 用户还没说要留，下次再问知识库时清掉 */
   temp?: boolean
 }

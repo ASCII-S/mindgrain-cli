@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { matches, type Config } from './config.ts'
 import { insideVault, localFile, writeDoc } from './files.ts'
-import { parseDoc, withMeta } from './markdown.ts'
+import { headings, parseDoc, withMeta } from './markdown.ts'
 import { inScope, linkResolver, listMarkdown, prereqNames } from './scan.ts'
 
 /** 一个文件的改动。before 为 null 表示新建，after 为 null 表示删除。 */
@@ -15,7 +15,7 @@ export type Change = {
   mtime?: number
 }
 /** 一次待确认的操作，要么全部生效，要么都不动。改动里的路径都是改名前的。 */
-export type Plan = { changes: Change[]; move?: { from: string; to: string }; /** 写好后把 pre 记为 doc 的前置，不改 doc */ links?: { doc: string; pre: string }[] }
+export type Plan = { changes: Change[]; move?: { from: string; to: string }; /** 写好后把 pre 记为 doc 的前置，不改 doc */ links?: { doc: string; pre: string }[]; /** 一起新建的文件夹 */ folder?: string }
 export type DiffLine = { kind: 'same' | 'add' | 'del' | 'gap'; text: string }
 
 /** 新文档的文件名：去掉文件系统和 Obsidian 链接不支持的字符。 */
@@ -97,7 +97,7 @@ function verify(vault: string, plan: Plan): Map<Change, string> {
   const root = fs.realpathSync(vault), abs = new Map<Change, string>()
   if (!plan.changes.length && !plan.move) throw new Error('没有要写入的内容')
   for (const c of plan.changes) {
-    if (c.before === null) { abs.set(c, newFile(root, c.path)); continue }
+    if (c.before === null) { abs.set(c, newFile(root, c.path, undefined, plan.folder)); continue }
     const found = insideVault(vault, c.path)
     if (fs.readFileSync(found.abs, 'utf8') !== c.before) throw new Error(`${found.rel} 刚才又变过，请重新生成修改`)
     abs.set(c, found.abs)
@@ -112,10 +112,11 @@ function verify(vault: string, plan: Plan): Map<Change, string> {
   return abs
 }
 
-function newFile(root: string, rel: string, except?: string): string {
+function newFile(root: string, rel: string, except?: string, fresh?: string): string {
   const clean = path.posix.normalize(rel.normalize('NFC'))
   if (path.isAbsolute(clean) || clean.split('/').some((p) => p === '..' || p.startsWith('.')) || !clean.endsWith('.md')) throw new Error(`不能写到这里：${rel}`)
-  const folder = path.join(root, path.dirname(clean))
+  // 要一起新建的文件夹还不存在，检查它的上级
+  const folder = path.join(root, fresh !== undefined && path.dirname(clean) === fresh ? path.dirname(fresh) : path.dirname(clean))
   if (!fs.existsSync(folder)) throw new Error(`没有这个文件夹：${path.dirname(clean)}`)
   if (!(fs.realpathSync(folder) + path.sep).startsWith(root + path.sep)) throw new Error(`不能写到这里：${rel}`)
   const name = path.basename(clean).toLowerCase()
@@ -129,7 +130,8 @@ export function apply(vault: string, plan: Plan) {
   const abs = verify(vault, plan), root = fs.realpathSync(vault)
   const target = plan.move && newFile(root, plan.move.to, plan.move.from)
   const source = plan.move && insideVault(vault, plan.move.from).abs
-  const done: Change[] = []
+  const done: Change[] = [], made = plan.folder && path.join(root, plan.folder)
+  if (made) fs.mkdirSync(made)
   try {
     for (const c of plan.changes) {
       const file = abs.get(c)!
@@ -146,6 +148,7 @@ export function apply(vault: string, plan: Plan) {
       if (c.before !== null) writeDoc(file, c.before, c.mtime)
       else if (fs.existsSync(file) && fs.readFileSync(file, 'utf8') === c.after) fs.rmSync(file)
     }
+    if (made) dropEmpty(made)
     throw e
   }
 }
@@ -173,6 +176,36 @@ export function revert(vault: string, plan: Plan) {
   if (move && !plan.changes.some((c) => c.path === move.from)) insideVault(vault, move.to)
   plan.changes.forEach((c, i) => (c.before === null ? fs.rmSync(files[i]!) : writeDoc(files[i]!, c.before, c.mtime)))
   if (move) fs.renameSync(path.join(root, move.to), path.join(root, move.from))
+  if (plan.folder) dropEmpty(path.join(root, plan.folder))
+}
+
+/** 撤回时去掉自己建的文件夹；里面又放了别的就留着。 */
+function dropEmpty(dir: string) {
+  if (fs.readdirSync(dir).every((f) => f === '.DS_Store')) fs.rmSync(dir, { recursive: true })
+}
+
+/** 新主题：一个文件夹、它的 map，以及上级 map 里的一行。 */
+export type Topic = { name: string; parent: string; purpose: string }
+export const topicFolder = (t: Topic) => path.posix.join(path.posix.dirname(t.parent), safeName(t.name))
+export function planTopic(vault: string, config: Config, t: Topic, card: string, today: string): { folder: string; changes: Change[] } {
+  const name = safeName(t.name), purpose = t.purpose.replace(/\s+/g, ' ').trim(), folder = topicFolder(t)
+  if (!name) throw new Error('请给新主题起个名字')
+  if (name.toLowerCase() === card.toLowerCase()) throw new Error('主题和卡片不能同名')
+  if (!maps(vault, config).some((m) => m.path === t.parent)) throw new Error(`没有这个上级 map：${t.parent}`)
+  if (fs.existsSync(path.join(vault, folder))) throw new Error(`已经有这个文件夹：${folder}`)
+  const before = fs.readFileSync(insideVault(vault, t.parent).abs, 'utf8')
+  const text = `# 目的\n${purpose || '待定。'}\n# 核心结论\n待定。\n# 大纲\n还没有分组，先按问题列出。\n- [[${card}]]\n# 待解问题\n`
+  return { folder, changes: [
+    { path: `${folder}/${name}.md`, before: null, after: withMeta(text, { ...config.skip[0], created: today }) },
+    { path: t.parent, before, after: addBranch(before, name, purpose) },
+  ] }
+}
+/** 在“大纲”一节末尾加一支；没有这一节就加在文末。只加行。 */
+function addBranch(text: string, name: string, purpose: string): string {
+  const { body } = parseDoc(text), all = headings(body), offset = text.length - body.length, eol = text.includes('\r\n') ? '\r\n' : '\n'
+  const i = all.findIndex((h) => h.title === '大纲'), next = i < 0 ? undefined : all.slice(i + 1).find((h) => h.level <= all[i]!.level)
+  const at = next ? offset + next.start : text.length, head = text.slice(0, at), kept = head.trimEnd()
+  return `${kept}${eol}- **${name}**${purpose ? `：${purpose}` : ''}${eol}  - [[${name}]]${head.slice(kept.length) || eol}${text.slice(at)}`
 }
 
 /** 逐个处理正文和元数据里的 [[链接]]；代码里的不算链接。f 返回 null 表示不改。 */

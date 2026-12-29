@@ -56,6 +56,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         edit.renamed = { [weak self] in self?.review.renamed($0, $1, $2) }
         edit.deleted = { [weak self] in self?.review.deleted($0) }
         edit.gradedPath = { [weak self] in self?.review.grade == nil ? nil : self?.review.question?.path }
+        review.switched = { [weak self] in
+            guard let self else { return }
+            edit.open(nil)
+            maps.reset(); maps.load()
+            (notes.text, notes.hits, notes.searched) = ("", [], false)
+            capture.open(nil)
+            (capture.saved, capture.wrote, capture.queue) = (nil, nil, [])
+            Task { await self.capture.refresh() }
+        }
         // 要让出屏幕时收回，例如跳到 Obsidian
         review.leave = { [weak self] in if self?.nav.pinned == false { self?.collapse() } }
         // 点别的软件就收回；只看有没有点击，不读取内容
@@ -223,7 +232,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc func showSettings() {
         if settingsWindow == nil {
-            let w = NSWindow(contentViewController: NSHostingController(rootView: SettingsView(settings: settings, chooseVault: { [weak self] in
+            let w = NSWindow(contentViewController: NSHostingController(rootView: SettingsView(settings: settings, switchVault: { [weak self] path in self?.review.switchVault(path) { Task { await self?.settings.load() } } }, chooseVault: { [weak self] in
                 guard let self else { return }
                 review.chooseVault { Task { await self.settings.load() } }
             })))

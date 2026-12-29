@@ -8,7 +8,7 @@ import { CONFIG_PATH, editable, frozen, parseConfig } from './config.ts'
 import { insideVault } from './files.ts'
 import * as inbox from './inbox.ts'
 import { init, planInit, spec } from './init.ts'
-import { applyEdits, checkAttach, finishCard, folders, maps, planDelete, planRename, safeName, sampleFront, type Change, type MapInfo, type Plan } from './notes.ts'
+import { applyEdits, checkAttach, finishCard, folders, maps, planDelete, planRename, planTopic, safeName, sampleFront, topicFolder, type Change, type MapInfo, type Plan, type Topic } from './notes.ts'
 import { shortAnswer } from './markdown.ts'
 import { recall, type Found } from './recall.ts'
 import { withPrereqs } from './prereq.ts'
@@ -129,10 +129,11 @@ ${o.front}
 ${o.known?.length ? `下面这些术语已经有自己的卡片。正文里第一次用到时写成给出的链接，不要再解释它，也不要加括号说明；这一条优先于写作规则，其他术语仍按写作规则处理。
 ${o.known.map((k) => `- ${k.term}：[[${k.card}|${k.term}]]`).join('\n')}
 
-` : ''}${o.maps?.length ? `目录文档（卡片要挂到其中一个下面，选主题最贴切的；都不合适就写“无”）：
+` : ''}${o.maps?.length ? `目录文档（卡片要挂到其中一个下面，选主题最贴切的；优先用已有的）：
 <目录>
 ${o.maps.map((m) => `${m.path}：${m.purpose}`).join('\n')}
 </目录>
+总目录只用来放主题，卡片不要直接挂在它下面。已有的主题都不合适，而这张卡片明显属于一个以后还会有别的卡片的主题时，建议一个新主题：“目录”写“新主题”，再补上它的名字（简短，用这个领域常用的叫法，范围要比这张卡片大）、上级目录（照抄路径，一般是总目录）和一句话目的。太零碎、看不出主题的，才放暂存用的目录。
 ` : ''}
 <可选的文件夹>
 ${o.folders.join('\n')}
@@ -146,7 +147,7 @@ ${talk(linked(c)) || '（没有）'}
 ${o.last ? `\n<上一稿>\n${o.last}\n</上一稿>\n\n用户对上一稿的要求：${o.wish}\n` : ''}
 严格按下面的形式输出，前后不要有别的话，也不要用代码块包起来：
 标题：……
-${o.maps?.length ? '目录：……（照抄上面的路径）\n' : ''}文件夹：……
+${o.maps?.length ? '目录：……（照抄上面的路径，或写“新主题”）\n新主题：……\n新主题上级：……\n新主题目的：……\n（后三行只在建议新主题时写）\n' : ''}文件夹：……
 =====全文=====
 （含元数据的完整 Markdown）`
 
@@ -202,18 +203,20 @@ ${item.doc.slice(0, 12_000)}
 
 给出 3 个，每行一个，不要编号，也不要别的话。`
 
-export function parseDraft(answer: string): { title: string; folder: string; map: string; text: string } {
+export function parseDraft(answer: string): { title: string; folder: string; map: string; topic?: Topic; text: string } {
   const [head = '', ...rest] = answer.split(/^=====全文=====[ \t]*\r?\n/m)
   const title = /^\W*标题[：:]\s*(.+)$/m.exec(head)?.[1], folder = /^\W*文件夹[：:]\s*(.+)$/m.exec(head)?.[1]
   const text = rest.join('').trim().replace(/^```(?:markdown|md)?\n([\s\S]*)\n```$/, '$1')
+  const line = (k: string) => new RegExp(`^[\\s*#-]*${k}[：:][ \\t]*(.+)$`, 'm').exec(head)?.[1]?.replace(/\*\*/g, '').trim() ?? ''
+  const name = /新主题/.test(line('目录')) ? line('新主题') : ''
   if (!title || !text) throw new Error('agent 没有按格式给出草稿，请再试一次')
-  return { title: safeName(title), map: (/^\W*目录[：:]\s*(.+)$/m.exec(head)?.[1] ?? '').trim(), folder: (folder ?? '').trim().replace(/^\/+|\/+$/g, ''), text: `${text}\n` }
+  return { title: safeName(title), ...(name && { topic: { name: safeName(name), parent: line('新主题上级'), purpose: line('新主题目的') } }), map: (/^\W*目录[：:]\s*(.+)$/m.exec(head)?.[1] ?? '').trim(), folder: (folder ?? '').trim().replace(/^\/+|\/+$/g, ''), text: `${text}\n` }
 }
 
 type Emit = (event: Record<string, unknown>) => void
 type Params = {
   id?: string; text?: string; grade?: Grade; more?: boolean; path?: string; retell?: boolean
-  off?: boolean; owner?: side.Owner; term?: string; quote?: string; key?: string; image?: string; source?: inbox.Captured['source']; draft?: Draft; plan?: Plan; attach?: Attach; title?: string; settings?: Partial<AppConfig>; agent?: string
+  off?: boolean; owner?: side.Owner; term?: string; quote?: string; key?: string; image?: string; source?: inbox.Captured['source']; draft?: Draft; plan?: Plan; attach?: Attach; topic?: Topic; title?: string; settings?: Partial<AppConfig>; agent?: string
 }
 type Draft = { title: string; folder: string; text: string }
 /** 挂到目录的改动，以及生成它时用的标题 */
@@ -289,7 +292,8 @@ export class Service {
   /** 旁路和待整理一起给界面；指向的文档已经不在的不显示。 */
   #side(notes = side.list()) {
     const ok = (p?: string) => !p || fs.existsSync(path.join(this.#vault(), p))
-    return { items: inbox.list(), side: notes.filter((n) => ok(n.path) && ok(n.owner.path)) }
+    // 问别的知识库留下的对话带着那边的内容，切换后不显示
+    return { items: inbox.list().filter((c) => (c.vault ? c.vault === this.#vault() : !c.notes?.length || c.notes.some(ok))), side: notes.filter((n) => ok(n.path) && ok(n.owner.path)) }
   }
   /** 写一条收集时，把旁路里已经成文的前置一起连上：自己的前置写进自己，自己是别人的前置就写进别人。 */
   #connect(p: Plan, id: string) {
@@ -317,9 +321,14 @@ export class Service {
     const agent = this.#agent('write')
     await agent.renew()
     const d = parseDraft(await agent.prompt(blocks))
-    const map = known.find((m) => m.path === d.map.replace(/[：:].*$/, '').trim())?.path
+    const top = known.find((m) => !m.path.includes('/'))?.path
+    // 建议的新主题其实已经有了，就用已有的；上级写错了就放在总目录下
+    const same = d.topic && known.find((m) => path.posix.basename(m.path, '.md').toLowerCase() === d.topic!.name.toLowerCase())?.path
+    const map = same ?? known.find((m) => m.path === d.map.replace(/[：:].*$/, '').trim())?.path
+    const parent = d.topic && (known.find((m) => m.path === d.topic!.parent)?.path ?? top), topic = !map && d.topic && parent ? { ...d.topic, parent } : undefined
     return {
-      title: d.title, map: map ?? '', folder: map ? path.posix.dirname(map) : list.includes(d.folder) ? d.folder : draft?.folder ?? list.find((f) => f.endsWith('_inbox')) ?? list[0] ?? '.',
+      ...(topic && { topic }),
+      title: d.title, map: map ?? '', folder: topic ? topicFolder(topic) : map ? path.posix.dirname(map) : list.includes(d.folder) ? d.folder : draft?.folder ?? list.find((f) => f.endsWith('_inbox')) ?? list[0] ?? '.',
       text: finishCard(config, d.text, today),
       similar: search(vault, d.title.split(/[\s，。？、（）()的和与是]+/).filter((w) => w.length > 1), 12).map((h) => h.path).filter((p) => g.docs.has(p)).slice(0, 4),
     }
@@ -341,7 +350,11 @@ export class Service {
     },
     set_vault: ({ path: v = '' }) => {
       if (!fs.existsSync(path.join(v, CONFIG_PATH))) throw new Error('这个文件夹还没有初始化')
-      this.#app = saveApp({ ...this.#app, vault: v })
+      this.#app = saveApp({ ...this.#app, vault: v, vaults: [...new Set([...(this.#app.vaults ?? []), ...(this.#app.vault ? [this.#app.vault] : []), v])] })
+      // 正在聊的会话里有原来那个库的内容，不带过去
+      this.#asking = this.#asking && '?'
+      this.#told = this.#written = undefined
+      this.#used = PER_SESSION
       return { vault: v }
     },
     /** 选了还没初始化的文件夹：先说清会做什么，用户同意再写。已经初始化过的返回 ready。 */
@@ -418,10 +431,10 @@ export class Service {
     today: () => this.#run(REVIEW, 'today'),
     stats: () => this.#run(REVIEW, 'stats'),
 
-    settings: () => this.#app,
+    settings: () => ({ ...this.#app, vaults: [...new Set([...(this.#app.vaults ?? []), ...(this.#app.vault ? [this.#app.vault] : [])])].filter((v) => fs.existsSync(path.join(v, CONFIG_PATH))) }),
     save_settings: ({ settings = {} }) => {
       // vault 只能通过 set_vault 改，那里会检查是否初始化过
-      const next = saveApp({ ...settings, vault: this.#app.vault })
+      const next = saveApp({ ...settings, vault: this.#app.vault, vaults: this.#app.vaults })
       this.close()
       return this.#app = next
     },
@@ -457,7 +470,10 @@ export class Service {
     side_add: ({ owner, term = '', quote = '' }) => {
       if (!owner?.id && !owner?.path) throw new Error('不知道是谁的前置')
       if (owner.id) inbox.keep(owner.id)
-      return this.#side(side.add(owner, term, quote, [...this.#open().g.docs.keys()]))
+      const had = new Set(inbox.list().map((c) => c.id)), notes = side.add(owner, term, quote, [...this.#open().g.docs.keys()])
+      // 从库里的内容带出来的，只留在这个库
+      if (owner.path || inbox.get(owner.id!).vault) for (const c of inbox.list()) if (!had.has(c.id)) inbox.save({ ...c, vault: this.#vault() })
+      return this.#side(notes)
     },
     side_remove: ({ key = '' }) => this.#side(side.remove(key)),
     side_link: ({ key = '', path: file = '' }) => this.#side(side.link(key, insideVault(this.#vault(), file).rel)),
@@ -499,7 +515,7 @@ export class Service {
       const answer = (await agent.prompt(vaultPrompt(text, numbered, fresh && c ? talk(c) : ''), (t) => emit({ event: 'delta', text: t }))).trim()
       if (!answer) throw new Error(agent.stopped ? '已停止' : 'AI 没有回答，请再试一次')
       const old = c ? inbox.get(c.id) : inbox.addAsked(text)
-      const saved = inbox.save({ ...old, notes, talk: [...old.talk, { from: 'user', text }, { from: 'agent', text: answer, cited: cited(answer, notes.length) }] })
+      const saved = inbox.save({ ...old, vault, notes, talk: [...old.talk, { from: 'user', text }, { from: 'agent', text: answer, cited: cited(answer, notes.length) }] })
       this.#asking = saved.id
       return saved
     },
@@ -523,13 +539,13 @@ export class Service {
       const d = await this.#draft(id)
       // 没挂上不要紧，打开时会再试
       const at = d.map ? await this.#attach(d.map, d).catch(() => undefined) : undefined
-      if (inbox.has(id)) inbox.save({ ...inbox.get(id), ahead: { talk, draft: { ...d, ...at } } })
+      if (inbox.has(id)) inbox.save({ ...inbox.get(id), ahead: { talk, vault: this.#vault(), draft: { ...d, ...at } } })
       return this.#side()
     },
     /** 取出备好的草稿。目录在这期间变过的话，挂载要重新做。 */
     side_draft: ({ id = '' }) => {
       const a = inbox.get(id).ahead
-      if (!a) throw new Error('还没有起草好')
+      if (!a || (a.vault && a.vault !== this.#vault())) throw new Error('还没有起草好')
       const { attach, files, ...d } = a.draft as { attach?: Attach; files?: unknown }
       const file = attach && path.join(this.#vault(), attach.change.path)
       return file && fs.existsSync(file) && fs.readFileSync(file, 'utf8') === attach.change.before ? { ...d, attach, files } : d
@@ -565,7 +581,8 @@ export class Service {
     plan_rename: ({ path: file = '', title = '' }) => { editable(parseConfig(this.#text())); return preview(planRename(this.#vault(), file, title)) },
     plan_delete: ({ path: file = '' }) => { editable(parseConfig(this.#text())); return preview(planDelete(this.#vault(), file)) },
     /** 用户确认后才调用。id 是对应的收集，写好后从待整理里去掉。 */
-    write: ({ plan, draft, attach, id }) => {
+    write: ({ plan, draft, attach, topic, id }) => {
+      if (draft && topic) draft = { ...draft, folder: topicFolder(topic) }
       const p: Plan | undefined = plan ?? (draft && { changes: [{ path: path.posix.join(draft.folder, `${safeName(draft.title)}.md`), before: null, after: draft.text }] })
       if (!p) throw new Error('没有要写入的内容')
       if (draft && attach) {
@@ -573,6 +590,11 @@ export class Service {
         const title = safeName(draft.title), after = attach.change.after!.replaceAll(`[[${attach.title}]]`, `[[${title}]]`)
         checkAttach(attach.change.before!, after, title)
         p.changes.push({ ...attach.change, after })
+      }
+      if (draft && topic) {
+        const { config, today } = this.#open(), t = planTopic(this.#vault(), config, topic, safeName(draft.title), today)
+        p.folder = t.folder
+        p.changes.push(...t.changes)
       }
       if (draft && id) this.#connect(p, id)
       const before = side.list(), r = writePlan(this.#vault(), this.#text(), p)

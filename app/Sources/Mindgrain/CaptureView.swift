@@ -193,12 +193,23 @@ struct CaptureView: View {
         }
         HStack {
             if !capture.maps.isEmpty {
-                Picker("挂到", selection: Binding(get: { capture.map }, set: capture.choose)) {
+                Picker("挂到", selection: Binding(get: { capture.topic != nil ? "+" : capture.map }, set: { $0 == "+" ? capture.start() : capture.choose($0) })) {
+                    Text("新主题…").tag("+")
                     Text("不挂，只放进文件夹").tag("")
                     ForEach(capture.maps, id: \.self) { Text(($0 as NSString).deletingPathExtension).tag($0) }
                 }
             }
-            if capture.map.isEmpty { Picker("放在", selection: $capture.folder) { ForEach(capture.folders, id: \.self) { Text($0).tag($0) } } }
+            if capture.map.isEmpty && capture.topic == nil { Picker("放在", selection: $capture.folder) { ForEach(capture.folders, id: \.self) { Text($0).tag($0) } } }
+        }
+        if let t = capture.topic {
+            HStack {
+                TextField("主题名，例如：合同法", text: field(\.name)).textFieldStyle(.roundedBorder).frame(width: 170)
+                TextField("一句话目的：为什么学，范围到哪里", text: field(\.purpose)).textFieldStyle(.roundedBorder)
+            }
+            HStack {
+                Picker("建在", selection: field(\.parent)) { ForEach(capture.parents, id: \.self) { Text(noteName($0)).tag($0) } }.fixedSize()
+                Text(capture.topicReady ? "会新建“\(t.name)”文件夹和它的 map，并在《\(noteName(t.parent))》里加上一行" : "先给主题起个名字").font(.caption).foregroundStyle(.secondary).lineLimit(2)
+            }
         }
         if capture.attaching { HStack { ProgressView().controlSize(.small); Text("正在找合适的分支").font(.caption).foregroundStyle(.secondary) } }
         if let e = capture.attachError {
@@ -230,9 +241,13 @@ struct CaptureView: View {
         HStack {
             TextField("想让 AI 怎么改？也可以直接在上面改", text: $capture.wish).textFieldStyle(.roundedBorder).onSubmit(capture.makeDraft)
             if capture.drafting { ProgressView().controlSize(.small) }
-            Button("写入知识库", action: capture.write).buttonStyle(.borderedProminent).disabled(capture.drafting || capture.attaching || capture.title.isEmpty)
+            Button("写入知识库", action: capture.write).buttonStyle(.borderedProminent).disabled(capture.drafting || capture.attaching || capture.title.isEmpty || !capture.topicReady)
         }
         .disabled(capture.drafting)
+    }
+
+    private func field(_ k: WritableKeyPath<Capture.Topic, String>) -> Binding<String> {
+        Binding(get: { capture.topic?[keyPath: k] ?? "" }, set: { capture.topic?[keyPath: k] = $0 })
     }
 
     @ViewBuilder private func done(_ path: String) -> some View {

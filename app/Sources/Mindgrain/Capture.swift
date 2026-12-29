@@ -66,6 +66,15 @@ final class Capture: ObservableObject {
     /// 挂到哪个目录；空表示不挂
     @Published var maps: [String] = []
     @Published var map = ""
+    /// 要新建的主题：文件夹、它的 map 和上级里的一行，和卡片一起写入
+    struct Topic: Equatable {
+        var name = "", parent = "", purpose = ""
+        var json: JSON { ["name": name, "parent": parent, "purpose": purpose] }
+    }
+    @Published var topic: Topic?
+    /// 能放新主题的上级；总目录排在最前
+    var parents: [String] { maps.filter { !$0.hasSuffix("_inbox.md") }.sorted { $0.filter { $0 == "/" }.count < $1.filter { $0 == "/" }.count } }
+    var topicReady: Bool { topic.map { !$0.name.trimmingCharacters(in: .whitespaces).isEmpty } ?? true }
     @Published var attaching = false
     @Published var attachError: String?
     @Published var attached: [FileDiff] = []
@@ -178,7 +187,7 @@ final class Capture: ObservableObject {
     func open(_ c: Captured?) {
         current = c
         (question, wish, error, notice, saved) = ("", "", nil, nil, nil)
-        (hasDraft, similar) = (false, [])
+        (hasDraft, similar, topic) = (false, [], nil)
         dropAttach()
     }
 
@@ -249,13 +258,13 @@ final class Capture: ObservableObject {
         Task {
             do {
                 // 重写时保留用户选过的目录
-                let chosen = hasDraft ? map : nil
-                try await fill(try await core.call("draft", p), map: chosen)
+                let chosen = hasDraft ? map : nil, kept = topic
+                try await fill(try await core.call("draft", p), map: chosen, topic: kept)
             } catch { self.error = error.localizedDescription }
             drafting = false
         }
     }
-    private func fill(_ r: JSON, map chosen: String? = nil) async throws {
+    private func fill(_ r: JSON, map chosen: String? = nil, topic kept: Topic? = nil) async throws {
         let f = try await core.call("folders")
         folders = f["folders"] as? [String] ?? []
         maps = f["maps"] as? [String] ?? []
@@ -264,6 +273,8 @@ final class Capture: ObservableObject {
         body = r["text"] as? String ?? ""
         similar = r["similar"] as? [String] ?? []
         (hasDraft, wish) = (true, "")
+        let t = r["topic"] as? JSON
+        if let new = chosen == nil ? t.map({ Topic(name: $0["name"] as? String ?? "", parent: $0["parent"] as? String ?? "", purpose: $0["purpose"] as? String ?? "") }) : kept { return start(new) }
         let m = chosen ?? r["map"] as? String ?? ""
         if let a = r["attach"] as? JSON, chosen == nil {
             dropAttach()
@@ -275,9 +286,15 @@ final class Capture: ObservableObject {
         attachRun += 1
         (attach, attached, attachError, attaching) = (nil, [], nil, false)
     }
+    /// 改成放进新主题；不给就从空白开始填。
+    func start(_ t: Topic? = nil) {
+        dropAttach()
+        map = ""
+        topic = t ?? Topic(parent: parents.first ?? "")
+    }
     /// 选目录：卡片放进它的文件夹，并预览挂在哪个分支下。
     func choose(_ m: String) {
-        map = m
+        (map, topic) = (m, nil)
         dropAttach()
         guard !m.isEmpty else { return }
         let dir = (m as NSString).deletingLastPathComponent
@@ -302,7 +319,7 @@ final class Capture: ObservableObject {
         guard let c = current else { return }
         error = nil
         var p: JSON = ["draft": draft, "id": c.id]
-        if let attach { p["attach"] = attach }
+        if let topic { p["topic"] = topic.json } else if let attach { p["attach"] = attach }
         // 单独点开一篇写入的，同一个主人的其他草稿也接着确认
         if !confirming { queue = side.owners(c.id).flatMap { side.of($0.owner) }.compactMap(\.item).filter { $0 != c.id && side.ready.contains($0) } }
         Task {

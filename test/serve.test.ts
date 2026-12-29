@@ -333,3 +333,43 @@ test('旁路：聊过的前置提前起草，只存不写；目录变过就不�
   const after = (await s.call('capture_ask', { id, text: '再问' })).result
   assert.notEqual(after.ahead.talk, after.talk.length)
 })
+
+test('新主题：文件夹、map、上级里的一行和卡片一起写入，一起撤回；切换知识库时不串内容', async (t) => {
+  const s = start(t), at = (f: string) => path.join(s.vault, f)
+  fs.appendFileSync(at('.mindgrain/config.yml'), 'skip: [{doc: map}]\n')
+  const top = '---\ndoc: map\n---\n# 目的\n总\n# 大纲\n分。\n- **旧**：x\n  - [[甲是什么]]\n\n# 待解问题\n- 无\n'
+  fs.writeFileSync(at('总.md'), top)
+  const c = (await s.call('capture_new', { text: '要新主题' })).result
+  const d = (await s.call('draft', { id: c.id })).result
+  assert.deepEqual([d.topic, d.map, d.folder], [{ name: '合同法', parent: '总.md', purpose: '弄懂合同。' }, '', '合同法'], '上级写错时放在总目录下')
+  for (const [topic, e] of [[{ ...d.topic, name: ' ' }, /起个名字/], [{ ...d.topic, parent: '没有.md' }, /没有这个上级/], [{ ...d.topic, name: '丁 是什么' }, /不能同名/], [{ ...d.topic, name: '乙是什么' }, /同名文档/]] as const) {
+    assert.match((await s.call('write', { draft: d, topic, id: c.id })).error, e)
+  }
+  assert.deepEqual([fs.readFileSync(at('总.md'), 'utf8'), fs.existsSync(at('乙是什么'))], [top, false], '失败时什么都不留')
+  const w = (await s.call('write', { draft: d, topic: d.topic, id: c.id })).result
+  assert.deepEqual([w.path, w.first_review.length], ['合同法/丁 是什么.md', 1])
+  assert.equal(fs.readFileSync(at('总.md'), 'utf8'), top.replace('  - [[甲是什么]]\n', '  - [[甲是什么]]\n- **合同法**：弄懂合同。\n  - [[合同法]]\n'))
+  assert.match(fs.readFileSync(at('合同法/合同法.md'), 'utf8'), /doc: map[\s\S]*# 目的\n弄懂合同。[\s\S]*- \[\[丁 是什么\]\]/)
+  const tree = (await s.call('map_tree')).result.maps.find((n: any) => n.name === '合同法')
+  assert.deepEqual([tree.parent, tree.children, tree.signals], ['总.md', ['合同法/丁 是什么.md'], ['只有 1 个子项']])
+  await s.call('undo_write')
+  assert.deepEqual([fs.readFileSync(at('总.md'), 'utf8'), fs.existsSync(at('合同法'))], [top, false])
+  // 已经有这个主题时直接用
+  fs.mkdirSync(at('合同法')); fs.writeFileSync(at('合同法/合同法.md'), '---\ndoc: map\n---\n# 大纲\n')
+  const again = (await s.call('draft', { id: c.id })).result
+  assert.deepEqual([again.topic, again.map], [undefined, '合同法/合同法.md'])
+
+  const asked = (await s.call('vault_ask', { text: '乙' })).result
+  const other = path.join(s.root, '新库')
+  fs.mkdirSync(other)
+  assert.equal((await s.call('init_plan', { path: other })).result.mode, 'standard')
+  assert.match((await s.call('set_vault', { path: other })).error, /还没有初始化/)
+  await s.call('init_vault', { path: other })
+  await s.call('set_vault', { path: other })
+  assert.deepEqual((await s.call('settings')).result.vaults, [s.vault, other])
+  const ids = async () => (await s.call('capture_list')).result.items.map((i: any) => i.id)
+  assert.deepEqual(await ids(), [c.id], '自己收下的都能用，问别的库的不显示')
+  await s.call('save_settings', { settings: (await s.call('settings')).result })
+  await s.call('set_vault', { path: s.vault })
+  assert.ok((await ids()).includes(asked.id))
+})

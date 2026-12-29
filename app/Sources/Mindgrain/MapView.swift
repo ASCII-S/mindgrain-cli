@@ -24,6 +24,7 @@ final class Maps: ObservableObject {
         return out
     }
 
+    func reset() { (all, at, opened, whole, error) = ([:], "", [], false, nil) }
     /// 每次打开都重读：文档随时可能手动改过。停在原来那一层。
     func load() {
         Task {

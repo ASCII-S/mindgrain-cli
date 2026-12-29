@@ -21,6 +21,7 @@ enum Snapshot {
         if parts.isEmpty || parts.contains("wait") { await waiting() }
         if parts.contains("calm") { await calming() }
         if parts.isEmpty || parts.contains("map") { await mapping() }
+        if parts.contains("topic") { await topics() }
         if let i = parts.firstIndex(of: "page"), parts.count > 1, let pid = Int32(parts[i + 1]) { await page(pid) }
         if parts.isEmpty || parts.contains("side") { await sideways() }
         if parts.isEmpty || parts.contains("keys") { await hotkeys() }
@@ -62,6 +63,27 @@ enum Snapshot {
             }
             await save("2c-选中")
             if board.changeCount != count { board.clearContents(); board.writeObjects(old) }
+        }
+        /// 从空库开始：沉淀时建议新主题，写入后看 map 和设置。
+        func topics() async {
+            await wait { r.stage == .finished || r.stage == .asking || r.stage == .failed }
+            d.nav.pinned = true
+            d.show(.capture)
+            await c.add(text: "违约金过分高于造成的损失的，当事人可以请求适当减少。", image: nil, source: Source(app: "测试", title: "民法典第五百八十五条"))
+            c.question = "多高算过高？"; c.ask()
+            for _ in 0..<2 { await wait { c.asked == nil } }
+            c.makeDraft()
+            for _ in 0..<3 { await wait { !c.drafting && !c.attaching } }
+            print("建议 \(c.topic.map { "\($0)" } ?? "无")，挂到 \(c.map)，文件夹 \(c.folder)，错误 \(c.error ?? "无")")
+            await save("t1-建议新主题")
+            if c.topic == nil { c.start(); c.topic?.name = "合同法"; await save("t1b-自己填") }
+            c.write()
+            await wait { c.saved != nil || c.error != nil }
+            print("写入 \(c.saved ?? "没有")，错误 \(c.error ?? "无")")
+            d.show(.notes)
+            await save("t2-写入后的 map", after: 1200)
+            d.showSettings()
+            await save("t3-设置", d.settingsWindow, after: 1500)
         }
         /// map 树：顶层、拥挤的一层、小标题分组的一层、全貌。
         func mapping() async {

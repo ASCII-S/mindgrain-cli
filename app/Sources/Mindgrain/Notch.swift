@@ -225,7 +225,7 @@ struct RootView: View {
             Spacer(minLength: notch.width)
             Group {
                 if let n = review.remaining { Text("\(n)").font(.system(size: 12, weight: .semibold, design: .rounded)).monospacedDigit().scaleEffect(nav.hover ? 1.2 : 1).foregroundStyle(.white.opacity(nav.hover ? 1 : 0.8)) }
-                else if review.stage == .finished { Image(systemName: "checkmark").font(.system(size: 11, weight: .semibold)).foregroundStyle(.white.opacity(0.45)) }
+                else if review.stage == .finished && review.summary["no_questions"] == nil { Image(systemName: "checkmark").font(.system(size: 11, weight: .semibold)).foregroundStyle(.white.opacity(0.45)) }
             }
             .frame(width: Nav.wing)
         }
