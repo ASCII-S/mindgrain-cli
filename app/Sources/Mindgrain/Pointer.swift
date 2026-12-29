@@ -49,7 +49,7 @@ struct FireflyView: View {
     @ObservedObject var fly: Firefly
     /// 两层窗口里只有当前用的那层画光
     let on: Bool
-    private static let tint = Color(red: 0.86, green: 1, blue: 0.5)
+    private static let tint = Color.firefly
 
     var body: some View {
         GeometryReader { g in
@@ -71,3 +71,5 @@ struct FireflyView: View {
         .allowsHitTesting(false)
     }
 }
+
+extension Color { static let firefly = Color(red: 0.86, green: 1, blue: 0.5) }

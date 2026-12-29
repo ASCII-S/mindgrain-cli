@@ -40,13 +40,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         bar.onPress = { [weak self] point in
             guard let self else { return false }
-            if hot(nav.home, in: host.bounds).contains(point) { show(nav.tab) }
+            // 有新回答时点到光上也算
+            if !nav.unread.isEmpty || hot(nav.home, in: host.bounds).contains(point) { show(nav.target) }
             return true
         }
         // 正在缩回时又点了一下，就重新展开
         panel.onPress = { [weak self] _ in
             guard let self, !nav.expanded else { return false }
-            show(nav.tab)
+            show(nav.target)
             return true
         }
         placeBar()
@@ -87,7 +88,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ n: Notification) { core.quit() }
-    func applicationShouldHandleReopen(_ a: NSApplication, hasVisibleWindows: Bool) -> Bool { show(nav.tab); return false }
+    func applicationShouldHandleReopen(_ a: NSApplication, hasVisibleWindows: Bool) -> Bool { show(nav.target); return false }
 
     private func view(base: Bool) -> RootView {
         RootView(base: base, fly: fly, nav: nav, edit: edit, review: review, capture: capture, side: capture.side, notes: notes) { [weak self] in
@@ -151,7 +152,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         nav.tab = tab
         if tab == .review { review.appear() }
         hovering?.cancel()
-        nav.unread = false
+        nav.seen(tab)
         panel.typing = true
         if panel.isVisible {
             panel.makeKeyAndOrderFront(nil)

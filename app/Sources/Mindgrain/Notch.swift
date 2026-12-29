@@ -77,13 +77,32 @@ enum Tab { case review, capture, notes }
 
 @MainActor
 final class Nav: ObservableObject {
-    @Published var tab = Tab.review
+    @Published var tab = Tab.review { didSet { if expanded { unread.remove(tab) } } }
     @Published var expanded = false
     /// 固定后点别处不收回
     @Published var pinned = false
     @Published var hover = false
-    /// 收起期间 AI 答完了，还没看
-    @Published var unread = false
+    /// AI 答完了、还没看到的页面
+    @Published private(set) var unread: Set<Tab> = []
+    /// 最近一次答完的时间；呼吸一阵后停在微光，不一直动
+    @Published private(set) var since = Date.distantPast
+    @Published private(set) var breathing = false
+    private var calming: Task<Void, Never>?
+
+    func arrived(_ t: Tab) {
+        guard !expanded || tab != t else { return }
+        unread.insert(t)
+        (since, breathing) = (.now, true)
+        calming?.cancel()
+        calming = Task {
+            try? await Task.sleep(for: .seconds(Glow.lasts))
+            if !Task.isCancelled { breathing = false }
+        }
+    }
+    func seen(_ t: Tab) { unread.remove(t) }
+    /// 点刘海时打开哪一页：先去有新回答的
+    var target: Tab { unread.contains(tab) ? tab : unread.first ?? tab }
+
     /// 面板所在屏幕、底层刘海条所在屏幕的刘海；没有刘海时宽度为 0
     @Published var notch = CGSize(width: 0, height: 24)
     @Published var home = CGSize(width: 0, height: 24)
@@ -120,6 +139,32 @@ struct NotchShape: Shape {
         p.addQuadCurve(to: CGPoint(x: r.maxX, y: r.minY), control: CGPoint(x: r.maxX - top, y: r.minY))
         p.closeSubpath()
         return p
+    }
+}
+
+/// 有新回答时，刘海边缘透出和萤火虫同色的光，缓缓呼吸。
+struct Glow: View {
+    @ObservedObject var nav: Nav
+    let bottom: CGFloat
+    @Environment(\.accessibilityReduceMotion) private var still
+    private static let period = 2.8
+    /// 停在呼吸的正中，和之后不动的亮度接得上
+    static let lasts = period * 21.25
+
+    var body: some View {
+        let on = !nav.unread.isEmpty && !nav.expanded
+        TimelineView(.animation(minimumInterval: 1 / 30, paused: !on || still || !nav.breathing)) { t in
+            let s = t.date.timeIntervalSince(nav.since)
+            let level = still || !nav.breathing ? 0.65 : 0.3 + 0.35 * (1 - cos(s / Self.period * 2 * .pi))
+            ZStack {
+                // 外圈颜色深一些，浅色背景上也看得见
+                NotchShape(top: 6, bottom: bottom).fill(Color(red: 0.55, green: 0.85, blue: 0.1)).blur(radius: 6).offset(y: 3)
+                NotchShape(top: 6, bottom: bottom).stroke(Color.firefly, lineWidth: 3).blur(radius: 1.5)
+            }
+            .opacity(on ? level : 0)
+        }
+        .transaction { $0.animation = nil }
+        .allowsHitTesting(false)
     }
 }
 
@@ -160,8 +205,12 @@ struct RootView: View {
         .background(.black)
         .clipShape(NotchShape(top: expanded ? 12 : 6, bottom: expanded ? 26 : nav.hover ? 18 : 12))
         .shadow(color: .black.opacity(expanded ? 0.45 : nav.hover ? 0.35 : 0), radius: expanded ? 14 : 7, y: expanded ? 6 : 3)
+        .background { if base { Glow(nav: nav, bottom: nav.hover ? 18 : 12) } }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .onChange(of: busy) { _, now in if base && !now && !nav.expanded { nav.unread = true } }
+        .onChange(of: review.talking) { _, now in if base && !now { nav.arrived(.review) } }
+        .onChange(of: capture.asked != nil || capture.drafting) { _, now in if base && !now { nav.arrived(.capture) } }
+        .onChange(of: side.drafting.isEmpty) { _, now in if base && now { nav.arrived(.capture) } }
+        .onChange(of: edit.busy) { _, now in if base && !now { nav.arrived(nav.tab) } }
     }
 
     private var wings: some View {
@@ -170,11 +219,11 @@ struct RootView: View {
                 if busy { ProgressView().controlSize(.small).scaleEffect(0.8) }
                 else { Image(systemName: "brain").font(.system(size: 13, weight: .medium)).scaleEffect(nav.hover ? 1.2 : 1).foregroundStyle(.white.opacity(nav.hover ? 1 : 0.8)) }
             }
+            .overlay(alignment: .topTrailing) { if !nav.unread.isEmpty { Circle().fill(Color.firefly).frame(width: 5, height: 5).offset(x: 4, y: -1) } }
             .frame(width: Nav.wing)
             Spacer(minLength: notch.width)
             Group {
-                if nav.unread { Circle().fill(.green).frame(width: 7, height: 7) }
-                else if let n = review.remaining { Text("\(n)").font(.system(size: 12, weight: .semibold, design: .rounded)).monospacedDigit().scaleEffect(nav.hover ? 1.2 : 1).foregroundStyle(.white.opacity(nav.hover ? 1 : 0.8)) }
+                if let n = review.remaining { Text("\(n)").font(.system(size: 12, weight: .semibold, design: .rounded)).monospacedDigit().scaleEffect(nav.hover ? 1.2 : 1).foregroundStyle(.white.opacity(nav.hover ? 1 : 0.8)) }
                 else if review.stage == .finished { Image(systemName: "checkmark").font(.system(size: 11, weight: .semibold)).foregroundStyle(.white.opacity(0.45)) }
             }
             .frame(width: Nav.wing)

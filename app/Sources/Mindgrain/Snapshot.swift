@@ -18,6 +18,8 @@ enum Snapshot {
         let parts = CommandLine.arguments.drop { $0 != "--snapshot" }.dropFirst(2)
         if parts.isEmpty || parts.contains("review") { await reviewing() }
         if parts.isEmpty || parts.contains("notch") { await notch() }
+        if parts.isEmpty || parts.contains("wait") { await waiting() }
+        if parts.contains("calm") { await calming() }
         if let i = parts.firstIndex(of: "page"), parts.count > 1, let pid = Int32(parts[i + 1]) { await page(pid) }
         if parts.isEmpty || parts.contains("side") { await sideways() }
         if parts.isEmpty || parts.contains("keys") { await hotkeys() }
@@ -91,6 +93,78 @@ enum Snapshot {
             print("收回后：光 \(d.fly.spot == nil ? "没了" : "还在")，箭头可见 \(shown?() ?? -1)")
             d.fly.pointer = { NSEvent.mouseLocation }
             d.fly.stop()
+        }
+        /// 收起时答完：光、计数、点光打开到对应的页面。
+        func waiting() async {
+            await wait { r.stage == .asking }
+            func mine(_ dx: CGFloat, _ dy: CGFloat) -> Bool {
+                NSWindow.windowNumber(at: NSPoint(x: d.bar.frame.midX + dx, y: d.bar.frame.maxY - dy), belowWindowWithWindowNumber: 0) == d.bar.windowNumber
+            }
+            func click(_ dy: CGFloat) async {
+                if let e = NSEvent.mouseEvent(with: .leftMouseDown, location: NSPoint(x: d.bar.frame.width / 2, y: d.bar.frame.height - dy), modifierFlags: [], timestamp: 0, windowNumber: d.bar.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) { NSApp.postEvent(e, atStart: false) }
+                try? await Task.sleep(for: .milliseconds(600))
+            }
+            let h = d.nav.home.height
+            func report(_ when: String) { print("\(when)：未看 \(d.nav.unread)，刘海高 \(h)，归我们的下沿外 \((0..<36).filter { mine(0, h + CGFloat($0) + 0.5) }.count) 点，两侧外 \((0..<40).filter { mine(d.nav.bar(d.nav.home).width / 2 + CGFloat($0) + 0.5, 12) }.count) 点，展开 \(d.nav.expanded)，页面 \(d.nav.tab)") }
+            // 给光垫一块底色，看浅色和深色背景上的样子
+            let back = NSWindow(contentRect: d.bar.frame.insetBy(dx: -60, dy: -30), styleMask: .borderless, backing: .buffered, defer: false)
+            back.isReleasedWhenClosed = false
+            back.level = NSWindow.Level(rawValue: d.bar.level.rawValue - 1)
+            func shoot(_ name: String) async {
+                for (n, c) in [("浅", NSColor.white), ("深", NSColor(white: 0.15, alpha: 1))] {
+                    back.backgroundColor = c
+                    back.orderFrontRegardless(); d.bar.orderFrontRegardless()
+                    try? await Task.sleep(for: .milliseconds(150))
+                    // 只拍自己的两个窗口，不拍到别的内容
+                    var ids = [d.bar, back].map { UnsafeRawPointer(bitPattern: UInt($0!.windowNumber)) }
+                    if let list = CFArrayCreate(nil, &ids, ids.count, nil), let i = CGImage(windowListFromArrayScreenBounds: .null, windowArray: list, imageOption: .bestResolution) {
+                        try? NSBitmapImageRep(cgImage: i).representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: "\(dir)/\(name)-\(n).png"))
+                    }
+                }
+                back.orderOut(nil)
+                await save(name, d.bar, after: 0)
+            }
+            report("平时")
+            r.giveUp()
+            await wait { r.canLeave }
+            let t0 = d.nav.since
+            func phase(_ p: Double) async { // 等到呼吸的某个位置
+                let s = Date.now.timeIntervalSince(t0) / 2.8, n = (p - s.truncatingRemainder(dividingBy: 1) + 1).truncatingRemainder(dividingBy: 1)
+                try? await Task.sleep(for: .seconds(n * 2.8))
+            }
+            await phase(0.45); await shoot("w1-最亮"); await phase(0.5); report("复习答完，最亮")
+            await phase(0.95); await shoot("w2-最暗"); report("最暗")
+            await click(h + 5)
+            report("点光后")
+            d.nav.pinned = true
+            // 停在复习页时，提问那边答完也要提示
+            c.askVault("inode 里存了什么")
+            await wait { c.asked == nil }
+            try? await Task.sleep(for: .milliseconds(100))
+            report("展开在复习页，提问答完")
+            d.collapse()
+            try? await Task.sleep(for: .milliseconds(600))
+            report("收回后")
+            await click(15)
+            report("点刘海后")
+            await save("w3-打开到提问")
+            d.collapse()
+            try? await Task.sleep(for: .milliseconds(600))
+            report("看完再收回")
+        }
+        /// 呼吸时占多少处理器，一分钟后是否停下。
+        func calming() async {
+            await wait { r.stage == .asking }
+            func load(_ name: String) async {
+                let a = clock(), t = Date.now
+                try? await Task.sleep(for: .seconds(4))
+                print("\(name)：处理器 \(String(format: "%.1f", Double(clock() - a) / Double(CLOCKS_PER_SEC) / -t.timeIntervalSinceNow * 100))%，呼吸 \(d.nav.breathing)，未看 \(d.nav.unread)")
+            }
+            await load("平时")
+            d.nav.arrived(.review)
+            await load("呼吸时")
+            try? await Task.sleep(for: .seconds(Glow.lasts - 3))
+            await load("停下后")
         }
         /// 录制、冲突、恢复默认，以及只配 ⌥ 的组合真的能触发。结束后还原设置。
         func hotkeys() async {
@@ -281,6 +355,9 @@ enum Snapshot {
             d.nav.pinned = true
             report("展开")
             // 按 Esc 收回：撤掉面板那一刻，两层应当一模一样
+            // 鼠标在别的屏幕时面板按那边的刘海画，换成同一块才能比
+            d.nav.notch = d.nav.home
+            try? await Task.sleep(for: .milliseconds(200))
             if let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: d.panel.windowNumber, context: nil, characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53) { NSApp.postEvent(e, atStart: false) }
             let start = Date.now
             while d.panel.isVisible && start.timeIntervalSinceNow > -3 {
