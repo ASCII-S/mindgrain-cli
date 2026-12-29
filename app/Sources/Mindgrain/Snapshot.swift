@@ -69,6 +69,8 @@ enum Snapshot {
             d.show(.notes)
             await wait { d.maps.here != nil }
             await save("m1-顶层")
+            print("外部库 \(r.external)")
+            if r.external { d.notes.text = "页"; await wait { d.notes.searched }; await save("m8-外部库搜索"); return }
             for (i, name) in ["PyTorch", "PyTorch 分布式与并行", "SiPUArchitecture", "Scale-Out Fabric"].enumerated() {
                 guard let n = d.maps.all.values.first(where: { $0.name == name }) else { print("没有 \(name)"); continue }
                 d.maps.go(n.path)

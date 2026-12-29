@@ -1,6 +1,6 @@
 import { randomInt } from 'node:crypto'
 import fs from 'node:fs'
-import type { Config } from './config.ts'
+import { editable, type Config } from './config.ts'
 import { save } from './docs.ts'
 import { insideVault, writeDoc } from './files.ts'
 import { fingerprint, parseDoc, withReview, type Qa } from './markdown.ts'
@@ -33,7 +33,7 @@ export function setQa(vault: string, config: Config, file: string, input: unknow
     used.add(final)
     return { id: final, q: q.trim(), a: a.trim() }
   })
-  if (inDoc?.length) writeDoc(abs, withReview(text, review))
+  if (inDoc?.length) { editable(config); writeDoc(abs, withReview(text, review)) }
   else {
     const hash = fingerprint(doc.body)
     entries.set(rel, { ...entries.get(rel), path: rel, hash, qa: { hash, list: review } })

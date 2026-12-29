@@ -1,6 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import type { Config } from './config.ts'
+import { editable, type Config } from './config.ts'
 import { addPrereq, save } from './docs.ts'
 import { insideVault, writeDoc } from './files.ts'
 import { parseDoc, withMeta } from './markdown.ts'
@@ -74,6 +74,7 @@ export function setPrereqs(vault: string, config: Config, file: string, others: 
   if (remove) {
     const text = fs.readFileSync(abs, 'utf8'), names = prereqNames(parseDoc(text).meta)
     const kept = names.filter((n) => !targets.includes(resolve(n) ?? n))
+    if (kept.length < names.length) editable(config)
     if (kept.length < names.length) writeDoc(abs, withMeta(text, { prerequisites: kept.length ? kept.map((n) => `[[${n}]]`) : undefined }))
     const e = entries.get(rel)
     if (e?.prereqs) entries.set(rel, { ...e, prereqs: e.prereqs.filter((p) => !targets.includes(p)) })

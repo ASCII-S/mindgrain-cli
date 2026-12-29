@@ -4,9 +4,10 @@ import { createInterface } from 'node:readline'
 import { Agent, type Block } from './agent.ts'
 import { home, loadApp, ROLES, saveApp, validateApp, type AppConfig, type Role } from './app.ts'
 import { CONTENT, open, preview, REVIEW, writePlan, type Options } from './commands.ts'
-import { CONFIG_PATH, parseConfig } from './config.ts'
+import { CONFIG_PATH, editable, frozen, parseConfig } from './config.ts'
 import { insideVault } from './files.ts'
 import * as inbox from './inbox.ts'
+import { init, planInit } from './init.ts'
 import { applyEdits, checkAttach, finishCard, folders, maps, planDelete, planRename, safeName, sampleFront, type Change, type MapInfo, type Plan } from './notes.ts'
 import { shortAnswer } from './markdown.ts'
 import { recall, type Found } from './recall.ts'
@@ -112,7 +113,7 @@ export const draftPrompt = (c: inbox.Captured, o: { guide?: string; front?: stri
 
 - 一张卡片只回答一个问题，标题就是这个问题的正向问句。
 - 以用户自己讲清楚的内容为主，改正错误，补上关键遗漏；用户没弄懂的不要写成结论。
-- 只写材料和对话里有依据的内容，不确定的标“未核实”。有链接就写进参考。
+- 只写材料和对话里有依据的内容。没有出处或不确定的，不要在正文里逐句标“未核实”，只在“参考”里用一句话统一说明是哪些。有链接就写进参考。
 - prerequisites 留空。
 ${c.concept ? `- ${ALONE}标题、简略回答和分类都不要提到“遇到它的地方”，让没看过那里的人也能读懂。对话没讲到的基本内容可以补上。没有出处的内容不要逐句标注，只在“参考”里用一句话统一说明哪些部分未核实。\n` : ''}${c.notes ? '- [[…]] 是已有的笔记：用到它们的地方保留链接，不要大段重抄。“笔记以外的补充”没有出处，写进去要标“未核实”。\n' : ''}${o.guide ? `- 格式和写法遵守下面的写作规则；其中要求调研、改目录或再次确认的步骤现在不做。
 
@@ -120,7 +121,7 @@ ${c.concept ? `- ${ALONE}标题、简略回答和分类都不要提到“遇到�
 ${o.guide}
 </写作规则>
 ` : `- 正文固定三段：“# 简略回答”（三句以内，单独读也能回答标题的问题）；“# 详细回答”（按内容分小节，先说结论再说依据，流程写成步骤，对比写成表格）；“## 参考”（脚注定义）。
-- 有出处的关键事实、数字和版本用脚注 [^1] 标出处，编号对应“参考”里的定义；没有出处就不写脚注。没有出处的内容不要逐句标“未核实”，只在“参考”里用一句话统一说明哪些部分未核实。
+- 有出处的关键事实、数字和版本用脚注 [^1] 标出处，编号对应“参考”里的定义；没有出处就不写脚注。
 - 写到只看这张卡片就能懂：“详细回答”里首次出现的缩写和术语，当场用一句话解释；“简略回答”里不加括号解释，保持好读。
 ${o.front ? `- 元数据的字段照下面这张已有卡片写，只学字段，不抄内容；学习记录、评分和拿不准的字段留空。
 
@@ -310,7 +311,8 @@ export class Service {
 
   async #draft(id: string, draft?: Draft, text?: string) {
     const c = inbox.keep(id), vault = this.#vault(), { config, today, g } = this.#open(), list = folders(vault, config)
-    const known = maps(vault, config)
+    // 挂到目录要改目录文档，外部库里不做
+    const known = frozen(config) ? [] : maps(vault, config)
     // 写作规则可有可无；写明的文件被删掉了，就用自带的格式
     const guide = config.guide && fs.existsSync(path.join(vault, config.guide)) ? fs.readFileSync(insideVault(vault, config.guide).abs, 'utf8') : undefined
     const blocks: Block[] = [{ type: 'text', text: draftPrompt(c, { guide, front: guide ? undefined : sampleFront(vault, config), known: this.#side().side.filter((n) => n.owner.id === id && n.path).map((n) => ({ term: n.term, card: path.posix.basename(n.path!, '.md') })), folders: list, maps: known, last: draft?.text, wish: text }) }]
@@ -338,13 +340,16 @@ export class Service {
   readonly methods: Record<string, (p: Params, emit: Emit) => unknown> = {
     state: () => {
       this.#warm()
-      return { vault: this.#vault() }
+      return { vault: this.#vault(), external: frozen(parseConfig(this.#text())) }
     },
     set_vault: ({ path: v = '' }) => {
-      if (!fs.existsSync(path.join(v, CONFIG_PATH))) throw new Error('这个文件夹还没有初始化，请先在里面运行 mindgrain init --write')
+      if (!fs.existsSync(path.join(v, CONFIG_PATH))) throw new Error('这个文件夹还没有初始化')
       this.#app = saveApp({ ...this.#app, vault: v })
       return { vault: v }
     },
+    /** 选了还没初始化的文件夹：先说清会做什么，用户同意再写。已经初始化过的返回 ready。 */
+    init_plan: ({ path: v = '' }) => (fs.existsSync(path.join(v, CONFIG_PATH)) ? { ready: true } : { ready: false, ...planInit(v).summary }),
+    init_vault: ({ path: v = '' }) => { init(v, planInit(v)); return {} },
     next: ({ more }) => {
       const r = this.#run(REVIEW, 'next', [], { more })
       this.#warm()
@@ -505,7 +510,7 @@ export class Service {
 
     folders: () => {
       const vault = this.#vault(), { config } = this.#open()
-      return { folders: folders(vault, config), maps: maps(vault, config).map((m) => m.path) }
+      return { folders: folders(vault, config), maps: frozen(config) ? [] : maps(vault, config).map((m) => m.path) }
     },
     /** 整棵 map 树一次给界面，之后逐层看都不用再等。 */
     map_tree: () => {
@@ -535,6 +540,7 @@ export class Service {
     /** 按要求修改已有文档，只返回改动，不写入。 */
     edit: async ({ path: file = '', text = '' }) => {
       if (!text.trim()) throw new Error('请写明想怎么改')
+      editable(parseConfig(this.#text()))
       const { abs, rel } = insideVault(this.#vault(), file)
       const before = fs.readFileSync(abs, 'utf8'), agent = this.#agent('write')
       await agent.renew()
@@ -543,6 +549,7 @@ export class Service {
     /** 预览把卡片挂到哪个目录的哪个分支，只能加行。 */
     attach: ({ path: file = '', draft }) => {
       if (!draft) throw new Error('没有卡片')
+      editable(parseConfig(this.#text()))
       return this.#attach(file, draft)
     },
     /** 打开“修改”时先把 agent 启动好，接着起名就不用等。 */
@@ -558,8 +565,8 @@ export class Service {
       if (!titles.length) throw new Error('AI 没有给出题目，请再试一次')
       return { titles }
     },
-    plan_rename: ({ path: file = '', title = '' }) => preview(planRename(this.#vault(), file, title)),
-    plan_delete: ({ path: file = '' }) => preview(planDelete(this.#vault(), file)),
+    plan_rename: ({ path: file = '', title = '' }) => { editable(parseConfig(this.#text())); return preview(planRename(this.#vault(), file, title)) },
+    plan_delete: ({ path: file = '' }) => { editable(parseConfig(this.#text())); return preview(planDelete(this.#vault(), file)) },
     /** 用户确认后才调用。id 是对应的收集，写好后从待整理里去掉。 */
     write: ({ plan, draft, attach, id }) => {
       const p: Plan | undefined = plan ?? (draft && { changes: [{ path: path.posix.join(draft.folder, `${safeName(draft.title)}.md`), before: null, after: draft.text }] })

@@ -10,7 +10,7 @@ res="$app/Contents/Resources"
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$res/core/skills/mindgrain-review"
 cp "$(swift build -c release --show-bin-path)/Mindgrain" "$app/Contents/MacOS/"
-cp -R "$root/src" "$root/package.json" "$root/pnpm-lock.yaml" "$res/core/"
+cp -R "$root/src" "$root/templates" "$root/package.json" "$root/pnpm-lock.yaml" "$res/core/"
 cp "$root/skills/mindgrain-review/SKILL.md" "$res/core/skills/mindgrain-review/"
 (cd "$res/core" && pnpm install --prod --frozen-lockfile --prefer-offline --ignore-scripts --node-linker=hoisted --package-import-method=copy --silent)
 [ -f build/Mindgrain.icns ] || { swift icon.swift build/Mindgrain.iconset && iconutil -c icns build/Mindgrain.iconset -o build/Mindgrain.icns; }

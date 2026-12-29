@@ -65,6 +65,7 @@ private func plain(_ s: String) -> String { s.replacingOccurrences(of: "`", with
 
 struct MapView: View {
     @ObservedObject var maps: Maps
+    let editable: Bool
     let open: (String) -> Void
     let manage: (String, Edit.Mode) -> Void
 
@@ -90,7 +91,7 @@ struct MapView: View {
             }
             if let n = trail.last { Text("\(n.cards) 篇").font(.caption).foregroundStyle(.secondary).fixedSize() }
             Spacer(minLength: 8)
-            if let n = trail.last, !n.path.isEmpty { Button("打开") { open(n.path) }.buttonStyle(.link).help("在 Obsidian 里打开这个 map").fixedSize() }
+            if let n = trail.last, n.path.hasSuffix(".md") { Button("打开") { open(n.path) }.buttonStyle(.link).help("在 Obsidian 里打开这个 map").fixedSize() }
             Button(maps.whole ? "看这一层" : "看全貌") { maps.whole.toggle() }.buttonStyle(.link).fixedSize()
         }
         .font(.callout)
@@ -154,8 +155,8 @@ struct MapView: View {
         }
         .help(ref ? "引用别处的：\(path)" : map != nil ? path : "在 Obsidian 里打开\n\(path)")
         .contextMenu {
-            Button("在 Obsidian 里打开") { open(path) }
-            if map == nil {
+            if path.hasSuffix(".md") { Button("在 Obsidian 里打开") { open(path) } }
+            if map == nil && editable {
                 Button("改内容") { manage(path, .content) }
                 Button("改题目") { manage(path, .title) }
                 Button("删除…") { manage(path, .delete) }

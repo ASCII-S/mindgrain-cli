@@ -37,7 +37,7 @@ test('map 树：上下级看文件夹，分组和结论看大纲；引用别处�
   assert.deepEqual(signals(findMap(tree, 'A/子')), ['还是空的'])
   assert.equal(findMap(tree).path, '库.md')
   assert.match(showLevel(tree, a), /【大组】\n■ 小组：结论。\n {3}· 甲一\n {3}↗ 乙\n■ 直接\n {3}▸ 子（0）/)
-  assert.match(showAll(tree, findMap(tree)), /^库（3）.*\n {2}A（2）.*\n {4}空的 1 个：子$/)
+  assert.match(showAll(tree, findMap(tree)), /^库（3）.*\n {2}A（2）.*\n {4}空的 1 个：子\n {2}B（1）$/)
   assert.throws(() => findMap(tree, '没有'), /没有这个 map/)
 })
 

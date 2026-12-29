@@ -269,7 +269,7 @@ struct RootView: View {
             if edit.path != nil { EditView(edit: edit) { edit.open(nil); nav.tab = .review; review.ungrade() } } else {
                 switch nav.tab {
                 case .review: ReviewView(review: review, editNote: { edit.open($0) })
-                case .notes: NotesView(notes: notes, maps: maps, open: { review.openNote($0) }, manage: { edit.open($0, $1) }, ask: { nav.tab = .capture; capture.askVault($0) })
+                case .notes: NotesView(notes: notes, maps: maps, editable: !review.external, open: { review.openNote($0) }, manage: { edit.open($0, $1) }, ask: { nav.tab = .capture; capture.askVault($0) })
                 case .capture: CaptureView(capture: capture, side: capture.side, shoot: { act(.shoot) }, openNote: { review.openNote($0) }, undoWrite: { _ = try await capture.core.call("undo_write") })
                 }
             }

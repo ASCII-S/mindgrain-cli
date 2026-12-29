@@ -5,8 +5,7 @@ import { parseArgs } from 'node:util'
 import { stringify } from 'yaml'
 import { CONTENT, REVIEW } from './commands.ts'
 import { CONFIG_PATH, findVault, parseConfig } from './config.ts'
-import { writeAtomic } from './files.ts'
-import { draftConfig } from './init.ts'
+import { init, planInit } from './init.ts'
 import { inFolder, scan } from './scan.ts'
 import { serve } from './serve.ts'
 import { findMap, readTree, shared, showAll, showCheck, showLevel, signals, trail, under } from './tree.ts'
@@ -59,7 +58,8 @@ const HELP = `mindgrain：复习 Markdown 知识库
                               都可加 --json
 
 准备：
-  init [--write]              生成配置草稿并试读；加 --write 才保存
+  init [--write]              空文件夹建成标准库，放好规范和总目录；已有文档的只加配置
+                              加 --write 才保存；--mode standard|external 可以自己指定
   scan [--folder F] [--json]  读出全部问答
   scan --missing              列出还没有问答的文档
 
@@ -77,7 +77,7 @@ function main() {
       vault: { type: 'string' }, config: { type: 'string' }, folder: { type: 'string' },
       write: { type: 'boolean' }, more: { type: 'boolean' }, from: { type: 'string' },
       card: { type: 'string' }, keep: { type: 'boolean' },
-      for: { type: 'string' }, forgot: { type: 'string', multiple: true }, json: { type: 'boolean' }, missing: { type: 'boolean' }, all: { type: 'boolean' }, check: { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
+      for: { type: 'string' }, forgot: { type: 'string', multiple: true }, json: { type: 'boolean' }, missing: { type: 'boolean' }, all: { type: 'boolean' }, check: { type: 'boolean' }, mode: { type: 'string' }, help: { type: 'boolean', short: 'h' },
     },
   })
   if (o.help || !cmd) return console.log(HELP)
@@ -85,16 +85,16 @@ function main() {
   if (cmd === 'serve') return serve()
 
   if (cmd === 'init') {
-    const vault = path.resolve(o.vault ?? '.')
-    const file = path.join(vault, CONFIG_PATH)
-    if (fs.existsSync(file)) throw new Error(`已经有配置：${file}`)
-    const text = stringify(draftConfig(vault), { lineWidth: 0 })
+    const vault = path.resolve(o.vault ?? '.'), plan = planInit(vault, o.mode as 'standard' | 'external' | undefined)
+    const text = stringify(plan.config, { lineWidth: 0 })
+    parseConfig(text)
     console.log(text)
-    report(vault, text)
+    console.log(plan.summary.empty ? '空文件夹：建成标准库。' : plan.summary.mode === 'standard' ? '已经是 card-map 格式：按标准库使用，原有文档不动。' : '已有自己的结构：按外部库使用，只新建文档，不改原有的。')
+    console.log(`会写入：\n${plan.summary.files.map((f) => `  ${f}`).join('\n')}\n`)
+    if (!plan.summary.empty) report(vault, text)
     if (!o.write) return console.log(`\n还没有保存。确认后运行 mindgrain init --write`)
-    fs.mkdirSync(path.dirname(file), { recursive: true })
-    writeAtomic(file, text)
-    return console.log(`\n已保存到 ${file}`)
+    init(vault, plan)
+    return console.log(`\n已保存到 ${path.join(vault, CONFIG_PATH)}`)
   }
 
   const vault = o.vault ? path.resolve(o.vault) : findVault('.')

@@ -54,6 +54,8 @@ final class Review: ObservableObject {
     /// 要去别的窗口时调用
     var leave: () -> Void = {}
     private(set) var vault = ""
+    /// 外部库：只新建文档，不改原有的，所以不显示修改入口
+    @Published private(set) var external = false
     private var more = false
     private var loadedOn = ""
 
@@ -86,7 +88,9 @@ final class Review: ObservableObject {
         (grade, error, notice) = (nil, nil, nil)
         (canLeave, followedUp, brief) = (false, false, false)
         do {
-            vault = try await core.call("state")["vault"] as? String ?? ""
+            let s = try await core.call("state")
+            vault = s["vault"] as? String ?? ""
+            external = s["external"] as? Bool ?? false
         } catch {
             self.error = error.localizedDescription
             stage = .setup
@@ -231,12 +235,38 @@ final class Review: ObservableObject {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
-        panel.message = "选择已经初始化过的知识库"
+        panel.canCreateDirectories = true
+        panel.message = "选择知识库文件夹；新建一个空文件夹，就从头开始建"
         guard panel.runModal() == .OK, let url = panel.url else { return }
         Task {
-            do { _ = try await core.call("set_vault", ["path": url.path]); await load(); done() }
+            do {
+                let p = try await core.call("init_plan", ["path": url.path])
+                if p["ready"] as? Bool != true {
+                    guard Self.confirmInit(url.lastPathComponent, p) else { return }
+                    _ = try await core.call("init_vault", ["path": url.path])
+                }
+                _ = try await core.call("set_vault", ["path": url.path]); await load(); done()
+            }
             catch { self.error = error.localizedDescription }
         }
+    }
+}
+
+extension Review {
+    /// 第一次用这个文件夹：说清会写什么，同意了才写。
+    static func confirmInit(_ name: String, _ p: JSON) -> Bool {
+        let a = NSAlert(), files = (p["files"] as? [String] ?? []).map { "· \($0)" }.joined(separator: "\n"), n = p["questions"] as? Int ?? 0
+        if p["empty"] as? Bool == true {
+            a.messageText = "把“\(name)”建成新的知识库？"
+            a.informativeText = "会放好写作规范和总目录：\n\(files)"
+        } else {
+            a.messageText = "使用已有的“\(name)”？"
+            a.informativeText = (p["mode"] as? String == "standard" ? "它已经是主题和卡片的格式，可以直接用。" : "它有自己的结构：可以复习、搜索和提问，也可以写入新卡片，但不会改动原有文档。")
+                + "\n\n现在有 \(n) 篇可以直接复习。只会写入：\n\(files)"
+        }
+        a.addButton(withTitle: "开始使用")
+        a.addButton(withTitle: "取消")
+        return a.runModal() == .alertFirstButtonReturn
     }
 }
 

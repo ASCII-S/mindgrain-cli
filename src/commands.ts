@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { check } from './check.ts'
-import { parseConfig } from './config.ts'
+import { editable, parseConfig } from './config.ts'
 import * as docs from './docs.ts'
 import { insideVault, localFile, writeAtomic } from './files.ts'
 import * as inbox from './inbox.ts'
@@ -143,9 +143,13 @@ export const preview = (plan: Plan) => ({
   files: plan.changes.map((c) => ({ path: c.path, ...(c.after === null ? { deleted: true, diff: [] } : { diff: diff(c.before ?? '', c.after) }) })),
 })
 
+/** 外部库只许新建；撤回新建也可以。 */
+const guard = (text: string, plan: Plan) => { if (plan.move || plan.changes.some((c) => c.before !== null)) editable(parseConfig(text)) }
+
 const JOURNAL = 'note-undo.json'
 /** 写入一组改动，进度跟着走，并记下怎么撤回。 */
 export function writePlan(vault: string, text: string, plan: Plan) {
+  guard(text, plan)
   const old = scan(vault, parseConfig(text)).entries
   apply(vault, plan)
   const { move, changes } = plan, main = changes.find((c) => c.before === null || c.after === null) ?? changes[0]
@@ -173,6 +177,7 @@ function undoWrite(vault: string, text: string) {
   if (!fs.existsSync(file)) fail('没有可以撤回的写入')
   const { plan, rows, docs: undo = [] } = JSON.parse(fs.readFileSync(file, 'utf8')) as { plan?: Plan; rows: Row[]; docs?: docs.Undo }
   if (!plan) return fail('没有可以撤回的写入')
+  guard(text, plan)
   const now = scan(vault, parseConfig(text)).entries
   revert(vault, plan)
   docs.restore(now, undo)

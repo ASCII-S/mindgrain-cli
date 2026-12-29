@@ -20,12 +20,20 @@ export type Config = {
   prereq_depth?: number
   /** 写文档的规则在哪篇文档，起草卡片时交给 agent */
   guide?: string
+  /** standard（默认）：按规范建设的库。external：别人的库，只新建文档，不改原有的 */
+  mode?: 'standard' | 'external'
 }
 
 export const CONFIG_PATH = path.join('.mindgrain', 'config.yml')
 export const DEFAULTS: Config = {
   daily: 20, new_per_day: 5, retention: 0.9, max_interval: 180, include: ['.'], exclude: [], skip: [],
   questions: '.mindgrain/questions.md',
+}
+
+export const frozen = (c: Config) => c.mode === 'external'
+/** 外部库里，任何要改动原有文档的操作都先过这里。 */
+export function editable(c: Config) {
+  if (frozen(c)) throw new Error('这是外部库，Mindgrain 只新建文档，不改原有的。请在你自己的编辑器里改')
 }
 
 const isMeta = (v: unknown): v is Meta => typeof v === 'object' && v !== null && !Array.isArray(v) && Object.keys(v).length > 0
@@ -37,7 +45,7 @@ export function parseConfig(text: string): Config {
   if (typeof raw !== 'object' || Array.isArray(raw)) throw new Error('配置应为键值形式')
   const c = { ...DEFAULTS, ...raw } as Config
   const bad = (msg: string): never => { throw new Error(`配置有误：${msg}`) }
-  for (const k of Object.keys(raw as object)) if (!(k in DEFAULTS) && k !== 'card' && k !== 'prereq_depth' && k !== 'guide') bad(`不认识的字段 ${k}`)
+  for (const k of Object.keys(raw as object)) if (!(k in DEFAULTS) && k !== 'card' && k !== 'prereq_depth' && k !== 'guide' && k !== 'mode') bad(`不认识的字段 ${k}`)
   if (!isCount(c.daily) || c.daily < 1) bad('daily 应为正整数')
   if (!isCount(c.new_per_day)) bad('new_per_day 应为不小于 0 的整数')
   if (typeof c.retention !== 'number' || c.retention < 0.7 || c.retention > 0.97) bad('retention 应在 0.7 到 0.97 之间')
@@ -48,6 +56,8 @@ export function parseConfig(text: string): Config {
   if (c.prereq_depth !== undefined && (!isCount(c.prereq_depth) || c.prereq_depth < 1)) bad('prereq_depth 应为正整数；不限层数就删掉这一项')
   const isDoc = (v: unknown) => typeof v === 'string' && v.endsWith('.md') && !path.isAbsolute(v) && !v.split(/[\\/]/).includes('..')
   if (c.guide !== undefined && !isDoc(c.guide)) bad('guide 应为库内的 Markdown 文件，例如 BUILDING.md')
+  if (c.mode !== undefined && c.mode !== 'standard' && c.mode !== 'external') bad('mode 应为 standard 或 external')
+  if (frozen(c) && !String(c.questions).startsWith('.mindgrain/')) bad('外部库不改原有文档，questions 请放在 .mindgrain/ 里，或删掉这一项')
   if (!isDoc(c.questions)) {
     bad('questions 应为库内的 Markdown 文件，例如 _inbox/_inbox.md')
   }

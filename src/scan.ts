@@ -20,7 +20,7 @@ export type Item = {
 export type Problem = { path: string; message: string }
 export type Scan = { files: number; items: Item[]; missing: string[]; skipped: number; stale: string[]; problems: Problem[]; docs: Known[]; entries: Entries }
 
-const AGENT_FILES = new Set(['CLAUDE.md', 'AGENTS.md', 'GEMINI.md', 'README.md'])
+export const AGENT_FILES = new Set(['CLAUDE.md', 'AGENTS.md', 'GEMINI.md', 'README.md'])
 const norm = (p: string) => p.split(path.sep).join('/').normalize('NFC').replace(/^\.\//, '').replace(/\/+$/, '')
 export const inFolder = (file: string, folder: string) => {
   const f = norm(folder)
@@ -87,7 +87,7 @@ export function linkResolver(paths: string[]): (name: string) => string | undefi
 
 /** 配置纳入、又没有排除的文档；给 agent 看的说明文件不算。 */
 export const inScope = (config: Config, rel: string) =>
-  config.include.some((f) => inFolder(rel, f)) && !config.exclude.some((f) => excluded(rel, f)) && !AGENT_FILES.has(path.basename(rel))
+  config.include.some((f) => inFolder(rel, f)) && !config.exclude.some((f) => excluded(rel, f)) && !AGENT_FILES.has(path.basename(rel)) && rel !== config.guide
 
 /** 手写的文档常常不带元数据；文件名是问句的，也当作可以复习的卡片。 */
 export const isQuestion = (name: string) =>

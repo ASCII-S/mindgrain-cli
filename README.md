@@ -12,8 +12,15 @@
 pnpm install
 ln -s "$PWD/src/cli.ts" ~/.local/bin/mindgrain
 ln -s "$PWD"/skills/* <agent 的 skill 目录>/
-cd <知识库> && mindgrain init          # 先看配置草稿，加 --write 保存
+cd <知识库> && mindgrain init          # 先看会做什么，加 --write 保存；也可以在应用里选文件夹
 ```
+
+## 两种库
+
+- **标准库**：主题文件夹 + map + card，写法见 [templates/spec.md](templates/spec.md)。空文件夹初始化时放好这份规范和总目录，并在 `CLAUDE.md`、`AGENTS.md` 末尾加一句引用；放进去之后就归用户，可以随便改。已有文档、格式本来就是这样的，只加配置。
+- **外部库**：有自己结构的库。可以复习、搜索、提问，也可以写入新卡片，但**不改任何原有文档**：改内容、改题目、删除和挂到目录都不可用。规则由核心在写入前检查，界面只是不显示入口。
+
+配置里的 `mode` 决定是哪一种，不写就是标准库。
 
 ## 使用
 
@@ -92,7 +99,8 @@ agent 只收到文字和截图、只返回文字，读写文件都由核心完�
 - `src/notes.ts`：写文档、改名、删除的预览、写入和撤回。`src/inbox.ts`：待整理。
 - `src/side.ts`：旁路，把前置先记在旁边；主人可以是一次提问，也可以是一篇文档。
 - `src/docs.ts`：给文档记的题目和前置，手动改名、移动后对回来。
-- `src/tree.ts`：读出 map 树。
+- `src/init.ts`、`templates/`：初始化和知识库规范。
+- `src/tree.ts`：读出 map 树；没有 map 的文件夹也显示成一层。
 - `src/recall.ts`：为一个问题找出相关的笔记和段落。
 - `src/agent.ts`：ACP 客户端。`src/app.ts`：应用设置。
 - `skills/`：在各个 agent 里使用时的对话方式。
