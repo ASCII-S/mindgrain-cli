@@ -2,6 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { check } from './check.ts'
 import { parseConfig } from './config.ts'
+import * as docs from './docs.ts'
 import { insideVault, localFile, writeAtomic } from './files.ts'
 import * as inbox from './inbox.ts'
 import * as learn from './learn.ts'
@@ -21,7 +22,7 @@ export type Command = (vault: string, configText: string, args: string[], o: Opt
 
 export function open(vault: string, configText: string) {
   const config = parseConfig(configText)
-  const { items, stale, missing } = scan(vault, config)
+  const { items, stale, missing, entries } = scan(vault, config)
   const { rows, lost } = loadProgress(vault, items)
   // MINDGRAIN_TODAY 只供测试
   const today = process.env.MINDGRAIN_TODAY ?? localToday()
@@ -40,12 +41,13 @@ export function open(vault: string, configText: string) {
     const { id, question, path: p } = first.item
     return {
       id, question, path: p, kind: first.kind,
+      ...(first.item.answer && { has_answer: true }),
       ...(!o.more && { position: `${done + 1}/${done + list.length}` }),
       ...(first.item.prereqs.length && { prerequisites: states(first.item.prereqs) }),
       ...(stale.includes(p) && { note: '原文改过，问答可能过时' }),
     }
   }
-  return { config, items, rows, lost, today, g, states, find, next }
+  return { config, items, entries, rows, lost, today, g, states, find, next }
 }
 const fail = (msg: string): never => { throw new Error(msg) }
 const gap = (r?: Row) => (r ? daysBetween(r.last, r.due) : null)
@@ -67,6 +69,8 @@ export const REVIEW: Record<string, Command> = {
     if (forgot.length && g !== 'wrong') fail('--forgot 只在答错时使用')
     const moved = forgot.flatMap((i) => s.rows.get(i.id) ?? []).map((r) => pullForward(r, s.today))
     update(vault, s.rows, row, moved)
+    // 顺便记下文档现在的位置和正文，之后手动改名还能对上
+    docs.save(vault, s.entries)
     return {
       recorded: g, next_due: row.due, interval_days: { before: gap(before), after: gap(row) },
       ...(row.mastered && !before?.mastered && { newly_mastered: true }),
@@ -74,6 +78,11 @@ export const REVIEW: Record<string, Command> = {
       ...(moved.length && { pulled_forward: moved.map((r) => ({ path: r.path, next_due: r.due })) }),
       next: s.next(o),
     }
+  },
+  /** 出题时定下的参考答案；没有就由 agent 读正文。 */
+  answer(vault, text, [id]) {
+    const { path: p, question, answer } = open(vault, text).find(id)
+    return { path: p, question, answer: answer ?? null }
   },
   undo(vault, text) {
     const s = open(vault, text)
@@ -137,12 +146,20 @@ export const preview = (plan: Plan) => ({
 const JOURNAL = 'note-undo.json'
 /** 写入一组改动，进度跟着走，并记下怎么撤回。 */
 export function writePlan(vault: string, text: string, plan: Plan) {
+  const old = scan(vault, parseConfig(text)).entries
   apply(vault, plan)
   const { move, changes } = plan, main = changes.find((c) => c.before === null || c.after === null) ?? changes[0]
   const items = () => scan(vault, parseConfig(text)).items
   const rows = changes.filter((c) => c.after === null).flatMap((c) => forget(vault, c.path))
   if (move) follow(vault, move.from, move.to, items())
-  writeAtomic(localFile(vault, JOURNAL), JSON.stringify({ plan, rows }))
+  const gone = changes.filter((c) => c.after === null).map((c): [string, undefined] => [c.path, undefined])
+  const now = docs.rename(old, new Map<string, string | undefined>([...gone, ...(move ? [[move.from, move.to] as [string, string]] : [])]))
+  if (plan.links?.length) {
+    const known = scan(vault, parseConfig(text)).docs, at = (p: string) => known.find((k) => k.path === p) ?? fail(`没有这个文档：${p}`)
+    for (const l of plan.links) docs.addPrereq(now, at(l.doc), at(l.pre))
+  }
+  docs.save(vault, now)
+  writeAtomic(localFile(vault, JOURNAL), JSON.stringify({ plan, rows, docs: docs.changed(old, now) }))
   const made = changes.filter((c) => c.before === null).map((c) => c.path)
   const reviewable = made.length ? made.filter((p) => open(vault, text).g.docs.has(p)) : []
   return {
@@ -154,9 +171,12 @@ export function writePlan(vault: string, text: string, plan: Plan) {
 function undoWrite(vault: string, text: string) {
   const file = localFile(vault, JOURNAL)
   if (!fs.existsSync(file)) fail('没有可以撤回的写入')
-  const { plan, rows } = JSON.parse(fs.readFileSync(file, 'utf8')) as { plan?: Plan; rows: Row[] }
+  const { plan, rows, docs: undo = [] } = JSON.parse(fs.readFileSync(file, 'utf8')) as { plan?: Plan; rows: Row[]; docs?: docs.Undo }
   if (!plan) return fail('没有可以撤回的写入')
+  const now = scan(vault, parseConfig(text)).entries
   revert(vault, plan)
+  docs.restore(now, undo)
+  docs.save(vault, now)
   fs.rmSync(file)
   for (const c of plan.changes) if (c.before === null) forget(vault, c.path)
   if (plan.move) follow(vault, plan.move.to, plan.move.from, scan(vault, parseConfig(text)).items)

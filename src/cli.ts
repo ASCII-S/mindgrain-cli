@@ -16,6 +16,7 @@ const HELP = `mindgrain：复习 Markdown 知识库
   next                        取下一题：问题和文档路径
   record <ID> <评判>          记录 right、partial 或 wrong，并返回下一题
                               答错是因为前置忘了时，加 --forgot 前置文档，把它提前到明天
+  answer <ID>                 出题时定下的参考答案；next 返回 has_answer 时才有
   undo                        撤回最近一题的评判
   stats                       查看总进度
   today                       列出今天复习过的题
@@ -38,7 +39,7 @@ const HELP = `mindgrain：复习 Markdown 知识库
   learn clear <文件> [--keep] 不读了，删除记录；--keep 把没学完的转为待解问题
   learned <文件…>             刚学会库里已有的卡片，登记后明天开始复习
   prereq list <文件>          查看前置（含更远的）和后置
-  prereq add <文件> <前置…>   把独立的知识点记为直接前置；remove 为去掉
+  prereq add <文件> <前置…>   把独立的知识点记为直接前置，不改文档；remove 为去掉
   note write <文件>           从标准输入读全文，新建或替换一篇文档
   note rename <文件> <新题目> [--write]
                               改名，并更新所有指向它的链接，进度不丢；不加 --write 只预览
@@ -48,7 +49,7 @@ const HELP = `mindgrain：复习 Markdown 知识库
   inbox [list|show|add|remove]
                               待整理：在桌面应用里收集、还没写进知识库的内容
   check <文件…>               检查重名、断链、脚注和能否复习
-  qa set <文件>               从标准输入读 JSON 问答，写入文档头部
+  qa set <文件>               从标准输入读 JSON 问答，存进 .mindgrain/，不改文档
 
 准备：
   init [--write]              生成配置草稿并试读；加 --write 才保存
@@ -110,7 +111,7 @@ function report(vault: string, configText: string, folder = '.') {
   const items = r.items.filter((i) => inFolder(i.path, folder))
   const missing = r.missing.filter((p) => inFolder(p, folder))
   const cards = items.filter((i) => i.from === 'card').length
-  console.log(`读到 ${items.length} 个问题：卡片 ${cards}，元数据 ${items.length - cards}`)
+  console.log(`读到 ${items.length} 个问题：卡片 ${cards}，出过的题 ${items.length - cards}`)
   const depth = folder === '.' ? 1 : folder.split('/').filter(Boolean).length + 1
   const counts = new Map<string, number>()
   for (const { path: p } of items) {

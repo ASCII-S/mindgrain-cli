@@ -2,14 +2,20 @@ import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import { matches, type Config } from './config.ts'
-import { insideVault, localFile, writeAtomic } from './files.ts'
+import { insideVault, localFile, writeDoc } from './files.ts'
 import { parseDoc, withMeta } from './markdown.ts'
-import { linkResolver, listMarkdown, prereqNames } from './scan.ts'
+import { inScope, linkResolver, listMarkdown, prereqNames } from './scan.ts'
 
 /** 一个文件的改动。before 为 null 表示新建，after 为 null 表示删除。 */
-export type Change = { path: string; before: string | null; after: string | null }
+export type Change = {
+  path: string; before: string | null; after: string | null
+  /** 只是跟着更新链接，不算改过这篇：修改时间保持原样 */
+  quiet?: boolean
+  /** 写入前的修改时间，撤回时还原 */
+  mtime?: number
+}
 /** 一次待确认的操作，要么全部生效，要么都不动。改动里的路径都是改名前的。 */
-export type Plan = { changes: Change[]; move?: { from: string; to: string } }
+export type Plan = { changes: Change[]; move?: { from: string; to: string }; /** 写好后把 pre 记为 doc 的前置，不改 doc */ links?: { doc: string; pre: string }[] }
 export type DiffLine = { kind: 'same' | 'add' | 'del' | 'gap'; text: string }
 
 /** 新文档的文件名：去掉文件系统和 Obsidian 链接不支持的字符。 */
@@ -19,6 +25,20 @@ export const safeName = (title: string) => title.normalize('NFC').replace(/[\\/:
 export const folders = (vault: string, config: Config) =>
   [...new Set(listMarkdown(vault).map((f) => path.posix.dirname(f.rel)))]
     .filter((d) => config.include.some((i) => i === '.' || d === i || d.startsWith(`${i}/`)) && !d.split('/').some((p) => config.exclude.includes(p)) && !config.exclude.includes(d)).sort()
+
+/** 库里最常见的那种卡片元数据，起草时照着它的字段写：让工具跟着文档走。 */
+export function sampleFront(vault: string, config: Config): string | undefined {
+  if (!config.card) return
+  const kinds = new Map<string, { front: string; n: number }>()
+  for (const { rel, abs } of listMarkdown(vault)) {
+    if (!inScope(config, rel)) continue
+    const { front, meta, error } = parseDoc(fs.readFileSync(abs, 'utf8'))
+    if (error || !front || front.length > 1000 || !matches(meta, config.card.match)) continue
+    const key = Object.keys(meta).join(), k = kinds.get(key) ?? { front, n: 0 }
+    kinds.set(key, { ...k, n: k.n + 1 })
+  }
+  return [...kinds.values()].sort((a, b) => b.n - a.n)[0]?.front.trim()
+}
 
 /** 按卡片规则补齐元数据；前置只由用户触发，新建时一律留空。 */
 export function finishCard(config: Config, text: string, today: string): string {
@@ -113,16 +133,17 @@ export function apply(vault: string, plan: Plan) {
   try {
     for (const c of plan.changes) {
       const file = abs.get(c)!
+      if (c.before !== null) c.mtime = fs.statSync(file).mtimeMs
       done.push(c)
       if (c.after === null) trash(vault, file)
       else if (c.before === null) fs.writeFileSync(file, c.after, { flag: 'wx' })
-      else writeAtomic(file, c.after)
+      else writeDoc(file, c.after, c.quiet ? c.mtime : undefined)
     }
     if (source && target) fs.renameSync(source, target)
   } catch (e) {
     for (const c of done.reverse()) {
       const file = abs.get(c)!
-      if (c.before !== null) writeAtomic(file, c.before)
+      if (c.before !== null) writeDoc(file, c.before, c.mtime)
       else if (fs.existsSync(file) && fs.readFileSync(file, 'utf8') === c.after) fs.rmSync(file)
     }
     throw e
@@ -150,7 +171,7 @@ export function revert(vault: string, plan: Plan) {
     return abs
   })
   if (move && !plan.changes.some((c) => c.path === move.from)) insideVault(vault, move.to)
-  plan.changes.forEach((c, i) => (c.before === null ? fs.rmSync(files[i]!) : writeAtomic(files[i]!, c.before)))
+  plan.changes.forEach((c, i) => (c.before === null ? fs.rmSync(files[i]!) : writeDoc(files[i]!, c.before, c.mtime)))
   if (move) fs.renameSync(path.join(root, move.to), path.join(root, move.from))
 }
 
@@ -185,7 +206,7 @@ export function planRename(vault: string, file: string, title: string): Plan {
       const dir = old.includes('/') ? old.slice(0, old.lastIndexOf('/') + 1) : ''
       return `${embed}[[${dir}${name}${tail}]]`
     })
-    return after === text ? [] : [{ path: at, before: text, after }]
+    return after === text ? [] : [{ path: at, before: text, after, quiet: true }]
   })
   return { changes, move: { from: rel, to } }
 }
@@ -207,7 +228,7 @@ export function planDelete(vault: string, file: string): Plan {
     const body = mapLinks(doc.body, ({ embed, name, alias }) => (points(name, rel) ? `\u0001${embed ? '' : alias ?? name}\u0002` : null))
       .split('\n').filter((l) => !/^\s*(?:[-*+]|\d+\.)\s+\u0001[^\u0002]*\u0002\s*$/.test(l)).join('\n').replace(/[\u0001\u0002]/g, '')
     next = head + body
-    return next === text ? [] : [{ path: at, before: text, after: next }]
+    return next === text ? [] : [{ path: at, before: text, after: next, quiet: true }]
   })
   return { changes: [...changes, { path: rel, before: fs.readFileSync(abs, 'utf8'), after: null }] }
 }

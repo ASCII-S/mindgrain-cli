@@ -282,13 +282,15 @@ test('旁路：回答途中就能记前置；已有的直接关联，没有的�
   assert.deepEqual((await s.call('capture_list')).result.side.map((x: any) => [x.term, x.owner.path]), [['broadcast（广播）', '主题怎么用.md']])
   // 主卡改名，关系跟着走；再写前置，主卡补上
   await s.call('write', { plan: (await s.call('plan_rename', { path: '主题怎么用.md', title: '主题' })).result.plan })
-  const d = (await s.call('draft', { id: n.item })).result
+  const d = (await s.call('draft', { id: n.item })).result, main = read('主题.md')
   assert.match(s.log(), /独立写/)
   await s.call('write', { draft: { ...d, title: '广播是什么', folder: '.' }, id: n.item })
-  assert.match(read('主题.md'), /甲是什么[\s\S]*\[\[广播是什么\]\]/)
+  const links = () => { const f = path.join(s.vault, '.mindgrain/docs.jsonl'); return fs.existsSync(f) ? fs.readFileSync(f, 'utf8') : '' }
+  assert.equal(read('主题.md'), main, '已有的文档一字不动')
+  assert.match(links(), /"path":"主题.md".*"prereqs":\["广播是什么.md"\]/)
   assert.equal((await s.call('capture_list')).result.side.length, 0)
   await s.call('undo_write')
-  assert.doesNotMatch(read('主题.md'), /广播/)
+  assert.doesNotMatch(links(), /广播/)
   const back = (await s.call('capture_list')).result
   assert.deepEqual([back.side.length, back.items.length], [1, 1])
 })

@@ -1,6 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import { localFile, writeAtomic } from './files.ts'
+import { localFile, writeAtomic, writeDoc } from './files.ts'
 import { headings, parseDoc } from './markdown.ts'
 
 /** 复习时冒出的新问题。先暂存，复习结束后再写进文档，写完即清空。 */
@@ -56,6 +56,6 @@ export function addQuestion(vault: string, target: string, { q, date, from }: Pe
   const after = text.slice(end)
   text = text.slice(0, start).trimEnd() + eol + (kept || eol.repeat(1)) + (kept ? eol : '') + `- ${q}（${date}${source}）${eol}` + (after && eol + after)
   fs.mkdirSync(path.dirname(file), { recursive: true })
-  writeAtomic(file, text)
+  writeDoc(file, text)
   return true
 }

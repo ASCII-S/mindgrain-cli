@@ -7,7 +7,7 @@ import { CONTENT, open, preview, REVIEW, writePlan, type Options } from './comma
 import { CONFIG_PATH, parseConfig } from './config.ts'
 import { insideVault } from './files.ts'
 import * as inbox from './inbox.ts'
-import { applyEdits, checkAttach, finishCard, folders, maps, planDelete, planRename, safeName, type Change, type MapInfo, type Plan } from './notes.ts'
+import { applyEdits, checkAttach, finishCard, folders, maps, planDelete, planRename, safeName, sampleFront, type Change, type MapInfo, type Plan } from './notes.ts'
 import { shortAnswer } from './markdown.ts'
 import { recall, type Found } from './recall.ts'
 import { withPrereqs } from './prereq.ts'
@@ -107,7 +107,7 @@ const linked = (c: inbox.Captured): inbox.Captured => ({
   }) } : t)),
 })
 
-export const draftPrompt = (c: inbox.Captured, o: { guide?: string; known?: { term: string; card: string }[]; folders: string[]; maps?: MapInfo[]; last?: string; wish?: string }) => `把下面这次学习整理成知识库里的一张卡片。${RULE}
+export const draftPrompt = (c: inbox.Captured, o: { guide?: string; front?: string; known?: { term: string; card: string }[]; folders: string[]; maps?: MapInfo[]; last?: string; wish?: string }) => `把下面这次学习整理成知识库里的一张卡片。${RULE}
 
 - 一张卡片只回答一个问题，标题就是这个问题的正向问句。
 - 以用户自己讲清楚的内容为主，改正错误，补上关键遗漏；用户没弄懂的不要写成结论。
@@ -118,8 +118,16 @@ ${c.concept ? `- ${ALONE}标题、简略回答和分类都不要提到“遇到�
 <写作规则>
 ${o.guide}
 </写作规则>
-` : '- 开头是“# 简略回答”（三句以内），接着“# 详细回答”，最后“## 参考”。\n'}
-${o.known?.length ? `下面这些术语已经有自己的卡片。正文里第一次用到时写成给出的链接，不要再解释它，也不要加括号说明；这一条优先于写作规则。其他术语仍按写作规则处理。
+` : `- 正文固定三段：“# 简略回答”（三句以内，单独读也能回答标题的问题）；“# 详细回答”（按内容分小节，先说结论再说依据，流程写成步骤，对比写成表格）；“## 参考”（脚注定义）。
+- 有出处的关键事实、数字和版本用脚注 [^1] 标出处，编号对应“参考”里的定义；没有出处就不写脚注。没有出处的内容不要逐句标“未核实”，只在“参考”里用一句话统一说明哪些部分未核实。
+- 写到只看这张卡片就能懂：“详细回答”里首次出现的缩写和术语，当场用一句话解释；“简略回答”里不加括号解释，保持好读。
+${o.front ? `- 元数据的字段照下面这张已有卡片写，只学字段，不抄内容；学习记录、评分和拿不准的字段留空。
+
+<元数据示例>
+${o.front}
+</元数据示例>
+` : ''}`}
+${o.known?.length ? `下面这些术语已经有自己的卡片。正文里第一次用到时写成给出的链接，不要再解释它，也不要加括号说明；其他术语仍按上面的要求处理。
 ${o.known.map((k) => `- ${k.term}：[[${k.card}|${k.term}]]`).join('\n')}
 
 ` : ''}${o.maps?.length ? `目录文档（卡片要挂到其中一个下面，选主题最贴切的；都不合适就写“无”）：
@@ -286,26 +294,25 @@ export class Service {
   }
   /** 写一条收集时，把旁路里已经成文的前置一起连上：自己的前置写进自己，自己是别人的前置就写进别人。 */
   #connect(p: Plan, id: string) {
-    const { side: notes } = this.#side(), vault = this.#vault(), g = this.#open().g
+    const { side: notes } = this.#side(), g = this.#open().g
     const card = p.changes[0]!, me = card.path, name = (d: string) => path.posix.basename(d, '.md')
     const mine = notes.filter((n) => n.owner.id === id && n.path).map((n) => n.path!)
+    // 新卡片自己带上前置；已有的文档不改，关系记在 .mindgrain 里
     card.after = withPrereqs(card.after!, mine.map(name))
     for (const n of notes) {
       const doc = n.item === id && n.owner.path
       if (!doc) continue
       if (mine.some((m) => m === doc || g.reaches(m, doc))) throw new Error(`会形成循环：《${name(doc)}》和这篇互为前置，请先去掉其中一个`)
-      const old = p.changes.find((c) => c.path === doc), before = old?.after ?? fs.readFileSync(insideVault(vault, doc).abs, 'utf8')
-      const after = withPrereqs(before, [name(me)])
-      if (old) old.after = after
-      else if (after !== before) p.changes.push({ path: doc, before, after })
+      p.links = [...(p.links ?? []), { doc, pre: me }]
     }
   }
 
   async #draft(id: string, draft?: Draft, text?: string) {
     const c = inbox.keep(id), vault = this.#vault(), { config, today, g } = this.#open(), list = folders(vault, config)
     const known = maps(vault, config)
-    const guide = config.guide && fs.readFileSync(insideVault(vault, config.guide).abs, 'utf8')
-    const blocks: Block[] = [{ type: 'text', text: draftPrompt(c, { guide, known: this.#side().side.filter((n) => n.owner.id === id && n.path).map((n) => ({ term: n.term, card: path.posix.basename(n.path!, '.md') })), folders: list, maps: known, last: draft?.text, wish: text }) }]
+    // 写作规则可有可无；写明的文件被删掉了，就用自带的格式
+    const guide = config.guide && fs.existsSync(path.join(vault, config.guide)) ? fs.readFileSync(insideVault(vault, config.guide).abs, 'utf8') : undefined
+    const blocks: Block[] = [{ type: 'text', text: draftPrompt(c, { guide, front: guide ? undefined : sampleFront(vault, config), known: this.#side().side.filter((n) => n.owner.id === id && n.path).map((n) => ({ term: n.term, card: path.posix.basename(n.path!, '.md') })), folders: list, maps: known, last: draft?.text, wish: text }) }]
     if (c.image) blocks.push({ type: 'image', mimeType: 'image/png', data: fs.readFileSync(c.image).toString('base64') })
     const agent = this.#agent('write')
     await agent.renew()

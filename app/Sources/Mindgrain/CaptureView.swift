@@ -220,7 +220,7 @@ struct CaptureView: View {
             SideBar(side: side, owner: c.owner, openNote: openNote)
             let ready = side.of(c.owner).filter { $0.path != nil }.count, to = side.owners(c.id).compactMap(\.owner.path)
             if ready > 0 || !to.isEmpty {
-                Text([ready > 0 ? "写入时会记上已有的 \(ready) 个前置" : "", to.isEmpty ? "" : "同时更新《\(to.map(noteName).joined(separator: "》《"))》，把这篇记为它的前置"].filter { !$0.isEmpty }.joined(separator: "；"))
+                Text([ready > 0 ? "写入时会记上已有的 \(ready) 个前置" : "", to.isEmpty ? "" : "这篇会记为《\(to.map(noteName).joined(separator: "》《"))》的前置，不改动那篇"].filter { !$0.isEmpty }.joined(separator: "；"))
                     .font(.caption).foregroundStyle(.secondary).lineLimit(2)
             }
         }

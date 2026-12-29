@@ -1,7 +1,8 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import type { Config } from './config.ts'
-import { insideVault, writeAtomic } from './files.ts'
+import { addPrereq, save } from './docs.ts'
+import { insideVault, writeDoc } from './files.ts'
 import { parseDoc, withMeta } from './markdown.ts'
 import type { Row } from './progress.ts'
 import { linkResolver, listMarkdown, prereqNames, scan, type Item } from './scan.ts'
@@ -58,34 +59,34 @@ export function withPrereqs(text: string, names: string[]): string {
   return more.length ? withMeta(text, { prerequisites: [...now, ...more].map((n) => `[[${n}]]`) }) : text
 }
 
+/** 记下或去掉直接前置。记在 .mindgrain 里，不动文档；只有去掉手写在文档头部的，才改文档。 */
 export function setPrereqs(vault: string, config: Config, file: string, others: string[], remove = false): string[] {
   if (!others.length) throw new Error('请写明前置知识的文档')
   const { root, abs, rel } = insideVault(vault, file)
   const paths = listMarkdown(root).map((f) => f.rel)
   const resolve = linkResolver(paths)
-  const text = fs.readFileSync(abs, 'utf8')
-  const current = prereqNames(parseDoc(text).meta).map((name) => ({ name, path: resolve(name) }))
   const targets = others.map((o) => {
     const p = resolve(o.replace(/^\[\[|\]\]$/g, '').replace(/^\.\//, ''))
     if (!p && !remove) throw new Error(`没有这个文档：${o}`)
     return p ?? o
   })
-  let next = current
-  if (remove) next = current.filter((c) => !targets.includes(c.path ?? c.name))
-  else {
-    const g = graph(scan(root, config).items)
+  const { items, docs, entries } = scan(root, config), g = graph(items)
+  if (remove) {
+    const text = fs.readFileSync(abs, 'utf8'), names = prereqNames(parseDoc(text).meta)
+    const kept = names.filter((n) => !targets.includes(resolve(n) ?? n))
+    if (kept.length < names.length) writeDoc(abs, withMeta(text, { prerequisites: kept.length ? kept.map((n) => `[[${n}]]`) : undefined }))
+    const e = entries.get(rel)
+    if (e?.prereqs) entries.set(rel, { ...e, prereqs: e.prereqs.filter((p) => !targets.includes(p)) })
+  } else {
+    const known = (p: string) => docs.find((d) => d.path === p)!
     if (!g.docs.has(rel)) throw new Error(`${rel} 还不能复习，先把它写成卡片或给它出题`)
     for (const p of targets) {
       if (p === rel) throw new Error('不能把自己设为前置')
       if (!g.docs.has(p)) throw new Error(`${p} 还不是独立的知识点，先把它写成卡片或给它出题`)
       if (g.reaches(p, rel)) throw new Error(`会形成循环：${p} 本身就依赖 ${rel}。可能需要拆出一张更基础的卡片`)
-      if (!next.some((c) => c.path === p)) {
-        const base = path.posix.basename(p, '.md')
-        next = [...next, { name: resolve(base) === p ? base : p.replace(/\.md$/, ''), path: p }]
-      }
+      if (!g.direct(rel).includes(p)) addPrereq(entries, known(rel), known(p))
     }
   }
-  const names = next.map((c) => `[[${c.name}]]`)
-  writeAtomic(abs, withMeta(text, { prerequisites: names.length ? names : undefined }))
-  return names
+  save(root, entries)
+  return graph(scan(root, config).items).direct(rel)
 }

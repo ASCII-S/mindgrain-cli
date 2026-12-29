@@ -1,5 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
+import { relocate } from './docs.ts'
 import { localFile, writeAtomic } from './files.ts'
 import { cardId, type Item } from './scan.ts'
 
@@ -49,13 +50,13 @@ export function loadProgress(vault: string, items: Item[]): Progress {
   const free = items.filter((i) => i.from === 'card' && !rows.has(i.id))
   const lost: Progress['lost'] = []
   const orphans = [...rows.values()].filter((r) => !byId.has(r.id) && r.id.startsWith('c-'))
+  const moved = relocate(orphans, free, (p) => !fs.existsSync(path.join(vault, p)))
   for (const row of orphans) {
-    const found = free.filter((i) => i.hash === row.hash)
-    const rivals = orphans.filter((r) => r.hash === row.hash)
-    if (found.length === 1 && rivals.length === 1) {
+    const to = free.find((i) => i.path === moved.get(row.path))
+    if (to) {
       rows.delete(row.id)
-      rows.set(found[0]!.id, { ...row, id: found[0]!.id })
-    } else if (!fs.existsSync(path.join(vault, row.path))) lost.push({ row, candidates: found.map((i) => i.path) })
+      rows.set(to.id, { ...row, id: to.id })
+    } else if (!fs.existsSync(path.join(vault, row.path))) lost.push({ row, candidates: free.filter((i) => i.hash === row.hash).map((i) => i.path) })
   }
   for (const [id, row] of rows) {
     const item = byId.get(id)

@@ -62,11 +62,21 @@ export function headings(body: string): Heading[] {
 export const ANSWER = ['简略回答', '简要回答', '简答', '答案', '回答', 'Answer', 'Short answer', 'TL;DR']
 const OPENING = new Set([...ANSWER, '结论', '摘要', 'Conclusion', 'Summary'])
 
-/** 笔记开头那一节现成的答案；开头不是答案，或长得不像简答，就返回 undefined。 */
+const NOT_ANSWER = /^(?:背景|问题|目录|前言|引言|前提|准备|参考|资料|来源|目的|待|我的|background|context|contents|introduction|prerequisites|references)/i
+
+/**
+ * 笔记开头现成的答案。先认常见的小节名；叫别的名字，或直接写在标题下面的，只要是一小段、后面还有详细内容，也算。
+ * 认不出就返回 undefined，由 agent 讲。
+ */
 export function shortAnswer(text: string): string | undefined {
-  const { body } = parseDoc(text), hs = headings(body), first = hs[0]
-  if (!first || !OPENING.has(first.title) || body.slice(0, first.start).trim()) return
-  const answer = body.slice(first.end, hs.slice(1).find((h) => h.level <= first.level)?.start).trim()
+  const { body } = parseDoc(text), all = headings(body), before = body.slice(0, all[0]?.start).trim()
+  if (!all.length) return
+  // 最上面只是一行大标题时，从它下面一节看起
+  const hs = !before && all[1] && !body.slice(all[0]!.end, all[1].start).trim() ? all.slice(1) : all, first = hs[0]!
+  const named = !before && OPENING.has(first.title)
+  const lead = before || (hs[1] && !NOT_ANSWER.test(first.title) ? body.slice(first.end, hs[1].start).trim() : '')
+  if (!named && (!lead || lead.length > 400 || /^(?:```|~~~|\||!\[|<)/.test(lead))) return
+  const answer = (named ? body.slice(first.end, hs.slice(1).find((h) => h.level <= first.level)?.start).trim() : lead)
     .replace(/!?\[\[([^\]|#^\n]+)[^\]|\n]*(?:\|([^\]\n]*))?\]\]/g, (_, name: string, alias?: string) => alias ?? name.trim())
   return answer && answer.length <= 1500 ? answer : undefined
 }

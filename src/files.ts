@@ -9,6 +9,16 @@ export function writeAtomic(file: string, text: string) {
   } finally { fs.rmSync(tmp, { force: true }) }
 }
 
+/**
+ * 改一篇已有的文档。在原文件上写，创建时间、标签等都留着（先写临时文件再替换会丢掉）。
+ * mtime 给出时，写完把修改时间设回去：只是跟着更新链接，或撤回，不算用户改过。
+ */
+export function writeDoc(file: string, text: string, mtime?: number) {
+  if (!fs.existsSync(file)) writeAtomic(file, text)
+  else fs.writeFileSync(file, text)
+  if (mtime !== undefined) fs.utimesSync(file, new Date(), mtime / 1000)
+}
+
 /** 只在本机有用的过渡文件，不进 Git。 */
 const LOCAL = ['undo.json', 'note-undo.json', 'new-questions.json', 'learning/', 'trash/', '*.tmp']
 

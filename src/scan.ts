@@ -2,21 +2,23 @@ import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { matches, type Config } from './config.ts'
+import { load, type Entries, type Known } from './docs.ts'
 import { fingerprint, parseDoc, type Meta, type Qa } from './markdown.ts'
 
 export type Item = {
   id: string
   path: string
   question: string
-  /** 只有元数据问答才有；卡片的答案在正文里，由 agent 自己读 */
+  /** 只有出过的题才有；卡片的答案在正文里，由 agent 自己读 */
   answer?: string
+  /** metadata：给笔记出的题；card：文件名就是问题 */
   from: 'metadata' | 'card'
   hash: string
   /** 直接前置知识所在的文档 */
   prereqs: string[]
 }
 export type Problem = { path: string; message: string }
-export type Scan = { files: number; items: Item[]; missing: string[]; skipped: number; stale: string[]; problems: Problem[] }
+export type Scan = { files: number; items: Item[]; missing: string[]; skipped: number; stale: string[]; problems: Problem[]; docs: Known[]; entries: Entries }
 
 const AGENT_FILES = new Set(['CLAUDE.md', 'AGENTS.md', 'GEMINI.md', 'README.md'])
 const norm = (p: string) => p.split(path.sep).join('/').normalize('NFC').replace(/^\.\//, '').replace(/\/+$/, '')
@@ -86,21 +88,29 @@ export function linkResolver(paths: string[]): (name: string) => string | undefi
 export const inScope = (config: Config, rel: string) =>
   config.include.some((f) => inFolder(rel, f)) && !config.exclude.some((f) => excluded(rel, f)) && !AGENT_FILES.has(path.basename(rel))
 
+/** 手写的文档常常不带元数据；文件名是问句的，也当作可以复习的卡片。 */
+export const isQuestion = (name: string) =>
+  /[?？]$|什么|怎么|怎样|如何|为何|哪些|哪个|哪种|哪里|是否|能否|多少|吗$|^(?:what|why|how|when|which|who|where)\b/i.test(name)
+
 export function scan(vault: string, config: Config): Scan {
-  const out: Scan = { files: 0, items: [], missing: [], skipped: 0, stale: [], problems: [] }
+  const out: Scan = { files: 0, items: [], missing: [], skipped: 0, stale: [], problems: [], docs: [], entries: new Map() }
   const seen = new Map<string, string>()
   for (const f of [...config.include, ...config.exclude.filter((x) => norm(x).includes('/'))]) {
     if (!fs.existsSync(path.join(vault, f))) out.problems.push({ path: f, message: '配置里的文件夹不存在' })
   }
   const files = listMarkdown(vault)
-  const resolve = linkResolver(files.map((f) => f.rel))
-  for (const { rel, abs } of files) {
-    if (!inScope(config, rel)) continue
+  const resolve = linkResolver(files.map((f) => f.rel)), exists = new Set(files.map((f) => f.rel))
+  const read = files.filter((f) => inScope(config, f.rel)).map(({ rel, abs }) => {
+    const doc = parseDoc(fs.readFileSync(abs, 'utf8'))
+    return { rel, doc, hash: fingerprint(doc.body) }
+  })
+  out.docs = read.map((r) => ({ path: r.rel, hash: r.hash }))
+  out.entries = load(vault, out.docs)
+  for (const { rel, doc, hash } of read) {
     out.files++
     const problem = (message: string) => out.problems.push({ path: rel, message })
-    const doc = parseDoc(fs.readFileSync(abs, 'utf8'))
     if (doc.error) { problem(`元数据有语法错误：${doc.error}`); continue }
-    const hash = fingerprint(doc.body)
+    const entry = out.entries.get(rel)
     let prereqs: string[] = []
     try {
       const names = prereqNames(doc.meta)
@@ -108,6 +118,8 @@ export function scan(vault: string, config: Config): Scan {
       if (lost.length) problem(`前置知识的文档不存在：${lost.join('、')}`)
       prereqs = [...new Set(names.flatMap((n) => resolve(n) ?? []))].filter((p) => p !== rel)
     } catch (e) { problem((e as Error).message) }
+    // 工具自己记的前置，文档被手动删掉后就不算了
+    prereqs = [...new Set([...prereqs, ...(entry?.prereqs ?? []).filter((p) => exists.has(p) && p !== rel)])]
     const add = (item: Omit<Item, 'path' | 'hash' | 'prereqs'>) => {
       const first = seen.get(item.id)
       if (first) return problem(`问题 ID ${item.id} 与 ${first} 重复`)
@@ -119,11 +131,16 @@ export function scan(vault: string, config: Config): Scan {
     if (review?.length) {
       for (const { id, q, a } of review) add({ id, question: q, answer: a, from: 'metadata' })
       if (doc.meta.review_hash !== undefined && String(doc.meta.review_hash) !== hash) out.stale.push(rel)
+    } else if (entry?.qa) {
+      for (const { id, q, a } of entry.qa.list) add({ id, question: q, answer: a, from: 'metadata' })
+      if (entry.qa.hash !== hash) out.stale.push(rel)
     } else if (config.card && matches(doc.meta, config.card.match)) {
       if (!doc.body.trim()) { problem('卡片没有正文'); continue }
       add({ id: cardId(rel), question: path.basename(rel, '.md'), from: 'card' })
     } else if (config.skip.some((rule) => matches(doc.meta, rule))) out.skipped++
     else if (!doc.body.trim()) problem('空文件')
+    // 元数据写明是别的类型（例如 doc: draft）的不算
+    else if (isQuestion(path.basename(rel, '.md')) && !Object.keys(config.card?.match ?? {}).some((k) => doc.meta[k] != null)) add({ id: cardId(rel), question: path.basename(rel, '.md'), from: 'card' })
     else out.missing.push(rel)
   }
   return out
