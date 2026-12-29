@@ -16,6 +16,7 @@ enum Snapshot {
         // 后面可以写 review 或 ask，只检查一部分，两部分能同时跑
         let parts = CommandLine.arguments.drop { $0 != "--snapshot" }.dropFirst(2)
         if parts.isEmpty || parts.contains("review") { await reviewing() }
+        if parts.isEmpty || parts.contains("notch") { await notch() }
         if parts.isEmpty || parts.contains("copy") { await formats() }
         if parts.isEmpty || parts.contains("ask") { await asking() }
         NSApp.terminate(nil)
@@ -54,6 +55,35 @@ enum Snapshot {
             }
             await save("2c-选中")
             if board.changeCount != count { board.clearContents(); board.writeObjects(old) }
+        }
+        /// 假装鼠标在这些位置，看光画在哪、箭头藏没藏；不动真的鼠标。
+        func notch() async {
+            await wait { r.stage == .asking }
+            let shown = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGCursorIsVisible").map { unsafeBitCast($0, to: (@convention(c) () -> Int32).self) }
+            let f = d.bar.frame
+            func at(_ name: String, _ dx: CGFloat, _ dy: CGFloat, _ w: NSWindow) async {
+                d.fly.pointer = { NSPoint(x: f.midX + dx, y: f.maxY - dy) }
+                d.fly.update()
+                await save(name, w, after: 350)
+                print("\(name)：光在 \(d.fly.spot.map { "\($0)" } ?? "无")，箭头可见 \(shown?() ?? -1)")
+            }
+            d.fly.pointer = { NSPoint(x: f.midX, y: f.maxY - 15) }
+            d.nav.hover = true
+            await at("n1-左翼", -125, 20, d.bar)
+            await at("n2-正中", 20, 15, d.bar)
+            await at("n3-移开", 0, 200, d.bar)
+            d.nav.hover = false
+            d.nav.pinned = true
+            d.show(.review)
+            await at("n4-展开", 0, 200, d.panel)
+            await at("n5-展开后进刘海", -40, 15, d.panel)
+            await at("n6-展开后点标签", -200, 15, d.panel)
+            await at("n5-展开后进刘海", -40, 15, d.panel)
+            d.collapse()
+            try? await Task.sleep(for: .milliseconds(500))
+            print("收回后：光 \(d.fly.spot == nil ? "没了" : "还在")，箭头可见 \(shown?() ?? -1)")
+            d.fly.pointer = { NSEvent.mouseLocation }
+            d.fly.stop()
         }
         func formats() async {
             await wait { r.stage == .asking }
@@ -124,6 +154,8 @@ enum Snapshot {
             let used = Int(-start.timeIntervalSinceNow * 1000), last = pixels(d.panel), below = pixels(d.bar)
             print("Esc 收回用时 \(used) 毫秒，两层不同的点 \(zip(last, below).filter { $0 != $1 }.count)/\(last.count)")
             report("收回后")
+            try? await Task.sleep(for: .milliseconds(500))
+            report("再过半秒")
             let md = Markdown.render("一方要**修改（写入）**数据，`a**b**`，**让 `fork()` 快**。", .normal).string
             print("加粗：\(md)")
             d.showSettings()

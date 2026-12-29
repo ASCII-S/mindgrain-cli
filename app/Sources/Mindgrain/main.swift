@@ -4,7 +4,7 @@ import SwiftUI
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    let core = Core(), nav = Nav()
+    let core = Core(), nav = Nav(), fly = Firefly()
     private(set) lazy var review = Review(core)
     private(set) lazy var capture = Capture(core)
     private(set) lazy var edit = Edit(core)
@@ -14,6 +14,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private(set) var bar: NotchPanel!
     private(set) var panel: NotchPanel!
     private var host: NotchHost!
+    private var panelHost: NotchHost!
     private var hovering: Task<Void, Never>?
     private(set) var settingsWindow: NSWindow?
     private var hotKeys: [EventHotKeyRef?] = []
@@ -25,7 +26,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         host.hot = { [weak self] in self.map { $0.hot($0.nav.home, in: $0.host.bounds) } }
         host.onHover = { [weak self] in self?.hover($0) }
         bar.contentView = host
-        panel.contentView = NotchHost(rootView: view(base: false))
+        panelHost = NotchHost(rootView: view(base: false))
+        panelHost.hot = { [weak self] in
+            guard let self, nav.expanded, let r = covered else { return nil }
+            return r.offsetBy(dx: -panel.frame.minX, dy: -panel.frame.minY)
+        }
+        panel.contentView = panelHost
+        for h in [host!, panelHost!] { h.onMove = { [weak self] in self?.fly.update() } }
+        panelHost.onHover = { [weak self] _ in self?.fly.update() }
+        fly.zone = { [weak self] in
+            guard let self else { return nil }
+            if nav.expanded { return covered.map { ($0, self.nav.notch) } }
+            guard nav.hover, bar.isVisible else { return nil }
+            return (hot(nav.home, in: host.bounds).offsetBy(dx: bar.frame.minX, dy: bar.frame.minY), nav.home)
+        }
         bar.onPress = { [weak self] point in
             guard let self else { return false }
             if hot(nav.home, in: host.bounds).contains(point) { show(nav.tab) }
@@ -75,7 +89,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldHandleReopen(_ a: NSApplication, hasVisibleWindows: Bool) -> Bool { show(nav.tab); return false }
 
     private func view(base: Bool) -> RootView {
-        RootView(base: base, nav: nav, edit: edit, review: review, capture: capture, notes: notes) { [weak self] in
+        RootView(base: base, fly: fly, nav: nav, edit: edit, review: review, capture: capture, notes: notes) { [weak self] in
             guard let self else { return }
             switch $0 {
             case .collapse: collapse()
@@ -90,6 +104,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func hot(_ notch: CGSize, in b: NSRect) -> NSRect {
         let s = nav.bar(notch)
         return NSRect(x: b.midX - s.width / 2, y: b.maxY - s.height, width: s.width, height: s.height)
+    }
+
+    /// 展开后会挡住箭头的只有实体刘海；箭头往右下画，左边多算一点，两边对称
+    private var covered: NSRect? {
+        guard nav.notch.width > 0 else { return nil }
+        let w = nav.notch.width + 20
+        return NSRect(x: panel.frame.midX - w / 2, y: panel.frame.maxY - nav.notch.height, width: w, height: nav.notch.height)
     }
 
     private var homeScreen: NSScreen? { NSScreen.screens.first { $0.safeAreaInsets.top > 0 } ?? NSScreen.screens.first }
@@ -121,6 +142,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if on { NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now) }
             withAnimation(on ? .spring(duration: 0.28, bounce: 0.35) : .easeOut(duration: 0.18)) { nav.hover = on }
             host.track()
+            fly.update()
         }
     }
 
@@ -148,11 +170,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard !nav.expanded else { return }
         withAnimation(.spring(duration: 0.32, bounce: 0.12)) { (nav.expanded, nav.hover) = (true, false) }
         host.track()
+        panelHost.track()
+        fly.update()
     }
 
     func collapse() {
         guard nav.expanded else { return }
         panel.typing = false
+        defer { panelHost.track(); fly.update() }
         // 弹簧的尾巴很长，会拖住键盘焦点；这条曲线到点就停
         withAnimation(.timingCurve(0.25, 0.9, 0.3, 1, duration: 0.26), completionCriteria: .removed) { nav.expanded = false } completion: { [weak self] in
             // 完全停稳后撤掉面板，键盘焦点随之还给原来的软件
@@ -179,6 +204,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let source = Selection.source()
         hovering?.cancel()
         (nav.expanded, nav.hover) = (false, false)
+        fly.stop()
         panel.typing = false
         panel.orderOut(nil)
         bar.orderOut(nil)

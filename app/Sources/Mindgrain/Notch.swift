@@ -50,6 +50,7 @@ final class NotchHost: NSHostingView<RootView> {
     /// 当前可见的黑色区域（左下角为原点）；展开时为 nil
     var hot: () -> NSRect? = { nil }
     var onHover: (Bool) -> Void = { _ in }
+    var onMove: () -> Void = {}
     private var area: NSTrackingArea?
 
     override func acceptsFirstMouse(for e: NSEvent?) -> Bool { true }
@@ -62,11 +63,12 @@ final class NotchHost: NSHostingView<RootView> {
         area = nil
         guard var r = hot(), let window else { return }
         if isFlipped { r.origin.y = bounds.height - r.maxY }
-        var o: NSTrackingArea.Options = [.mouseEnteredAndExited, .activeAlways]
+        var o: NSTrackingArea.Options = [.mouseEnteredAndExited, .mouseMoved, .activeAlways]
         if r.contains(convert(window.mouseLocationOutsideOfEventStream, from: nil)) { o.insert(.assumeInside) }
         area = NSTrackingArea(rect: r, options: o, owner: self)
         addTrackingArea(area!)
     }
+    override func mouseMoved(with e: NSEvent) { onMove(); super.mouseMoved(with: e) }
     override func mouseEntered(with e: NSEvent) { e.trackingArea === area ? onHover(true) : super.mouseEntered(with: e) }
     override func mouseExited(with e: NSEvent) { e.trackingArea === area ? onHover(false) : super.mouseExited(with: e) }
 }
@@ -125,6 +127,7 @@ struct NotchShape: Shape {
 /// 面板缩回后和底层完全重合，这时撤掉它就看不出变化。
 struct RootView: View {
     let base: Bool
+    let fly: Firefly
     @ObservedObject var nav: Nav
     @ObservedObject var edit: Edit
     @ObservedObject var review: Review
@@ -140,15 +143,19 @@ struct RootView: View {
 
     var body: some View {
         let size = expanded ? Nav.open : nav.bar(notch)
-        VStack(spacing: 0) {
+        ZStack(alignment: .top) {
             if expanded {
-                header.frame(height: notch.height)
-                content.transition(.opacity)
-            } else {
-                wings.frame(height: size.height)
+                VStack(spacing: 0) {
+                    header.frame(height: notch.height)
+                    content
+                }
+                .transition(.opacity)
             }
+            // 图标和计数一直在原位，展开时不动
+            wings.frame(width: expanded ? notch.width + Nav.wing * 2 + 12 : size.width, height: expanded ? notch.height : size.height)
         }
         .frame(width: size.width, height: size.height, alignment: .top)
+        .overlay { FireflyView(fly: fly, on: base != nav.expanded) }
         .background(.black)
         .clipShape(NotchShape(top: expanded ? 12 : 6, bottom: expanded ? 26 : nav.hover ? 18 : 12))
         .shadow(color: .black.opacity(expanded ? 0.45 : nav.hover ? 0.35 : 0), radius: expanded ? 14 : 7, y: expanded ? 6 : 3)
@@ -173,6 +180,7 @@ struct RootView: View {
         }
         .padding(.horizontal, 6)
         .contentShape(Rectangle())
+        .onTapGesture { if expanded { act(.collapse) } }
         .contextMenu {
             Button("设置…") { act(.settings) }
             Button("退出 Mindgrain") { act(.quit) }
@@ -181,11 +189,11 @@ struct RootView: View {
 
     /// 标签和按钮分在刘海两侧，中间留空。
     private var header: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: 2) {
             tab("复习", .review)
             tab("提问", .capture)
             tab("笔记", .notes)
-            Spacer(minLength: notch.width + 16)
+            Spacer(minLength: notch.width + Nav.wing * 2 + 12)
             icon(nav.pinned ? "pin.fill" : "pin", nav.pinned ? "取消固定" : "固定，点别处也不收回") { nav.pinned.toggle() }
             icon("gearshape", "设置") { act(.settings) }
             icon("chevron.up", "收回（Esc）") { act(.collapse) }
@@ -196,7 +204,7 @@ struct RootView: View {
         let on = nav.tab == t && edit.path == nil
         return Button { edit.open(nil); nav.tab = t } label: {
             Text(name).font(.system(size: 12, weight: on ? .semibold : .regular)).foregroundStyle(.white.opacity(on ? 1 : 0.55))
-                .padding(.horizontal, 10).padding(.vertical, 4).background(.white.opacity(on ? 0.16 : 0), in: Capsule()).contentShape(Capsule())
+                .padding(.horizontal, 8).padding(.vertical, 4).background(.white.opacity(on ? 0.16 : 0), in: Capsule()).contentShape(Capsule())
         }
         .buttonStyle(.plain).disabled(edit.busy)
     }
