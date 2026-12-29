@@ -76,12 +76,13 @@ export function prereqNames(meta: Meta): string[] {
     .map((x) => x.split(/[|#]/)[0]!.trim()).filter(Boolean)
 }
 
-/** 按 Obsidian 的方式把链接名对应到文档：先看完整路径，再看文件名。 */
+/** 按 Obsidian 的方式把链接名对应到文档：先看完整路径，再看文件名；只写了后半截路径的也认。 */
 export function linkResolver(paths: string[]): (name: string) => string | undefined {
   const key = (p: string) => p.normalize('NFC').replace(/\.md$/, '').toLowerCase()
   const full = new Map(paths.map((p) => [key(p), p]))
   const base = new Map([...paths].reverse().map((p) => [key(p).split('/').at(-1)!, p]))
-  return (name) => full.get(key(name)) ?? base.get(key(name))
+  const tail = (k: string) => (k.includes('/') ? [...full].find(([p]) => p.endsWith(`/${k}`))?.[1] : undefined)
+  return (name) => full.get(key(name)) ?? base.get(key(name)) ?? tail(key(name))
 }
 
 /** 配置纳入、又没有排除的文档；给 agent 看的说明文件不算。 */

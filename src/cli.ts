@@ -9,6 +9,7 @@ import { writeAtomic } from './files.ts'
 import { draftConfig } from './init.ts'
 import { inFolder, scan } from './scan.ts'
 import { serve } from './serve.ts'
+import { findMap, readTree, shared, showAll, showCheck, showLevel, signals, trail, under } from './tree.ts'
 
 const HELP = `mindgrain：复习 Markdown 知识库
 
@@ -51,6 +52,12 @@ const HELP = `mindgrain：复习 Markdown 知识库
   check <文件…>               检查重名、断链、脚注和能否复习
   qa set <文件>               从标准输入读 JSON 问答，存进 .mindgrain/，不改文档
 
+整理（只读，由脚本完成）：
+  map [名字]                  看一个 map 的这一层：目的、分法、每一支的结论和下级；不写就看最顶层
+  map [名字] --all            看它下面的整棵树，只列 map 和卡片数
+  map [名字] --check          列出太挤、空着、没写进大纲、写进多处的地方
+                              都可加 --json
+
 准备：
   init [--write]              生成配置草稿并试读；加 --write 才保存
   scan [--folder F] [--json]  读出全部问答
@@ -70,7 +77,7 @@ function main() {
       vault: { type: 'string' }, config: { type: 'string' }, folder: { type: 'string' },
       write: { type: 'boolean' }, more: { type: 'boolean' }, from: { type: 'string' },
       card: { type: 'string' }, keep: { type: 'boolean' },
-      for: { type: 'string' }, forgot: { type: 'string', multiple: true }, json: { type: 'boolean' }, missing: { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
+      for: { type: 'string' }, forgot: { type: 'string', multiple: true }, json: { type: 'boolean' }, missing: { type: 'boolean' }, all: { type: 'boolean' }, check: { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
     },
   })
   if (o.help || !cmd) return console.log(HELP)
@@ -100,6 +107,12 @@ function main() {
     const here = (p: string) => inFolder(p, o.folder ?? '.')
     const list = o.missing ? r.missing.filter(here) : r.items.filter((i) => here(i.path))
     return console.log(o.json ? JSON.stringify(list, null, 2) : list.join('\n'))
+  }
+  if (cmd === 'map') {
+    const t = readTree(vault, parseConfig(configText)), n = findMap(t, rest.join(' ') || undefined)
+    if (!o.json) return console.log(o.check ? showCheck(t, n) : o.all ? showAll(t, n) : showLevel(t, n))
+    const full = (x: typeof n) => ({ ...x, trail: trail(t, x), signals: signals(x) }), nodes = o.all || o.check ? under(t, n) : [n]
+    return console.log(JSON.stringify(o.check ? { maps: nodes.map((x) => ({ path: x.path, signals: signals(x) })).filter((x) => x.signals.length), shared: shared(nodes) } : o.all ? nodes.map(full) : full(n), null, 2))
   }
   const command = REVIEW[cmd] ?? CONTENT[cmd]
   if (command) return console.log(JSON.stringify(command(vault, configText, rest, o), null, 2))

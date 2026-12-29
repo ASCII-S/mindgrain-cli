@@ -38,6 +38,17 @@ cd <知识库> && mindgrain init          # 先看配置草稿，加 --write 保
 - 在刘海里点“不知道”，会立刻显示笔记里现成的答案：出过题的用当时定下的答案，卡片用开头的简略回答，小节叫什么名字都行。想听讲解再点“让 AI 讲讲”；没有现成答案的笔记才直接由 AI 讲。
 - 全部命令见 `mindgrain --help`。
 
+## 看 map 树
+
+```bash
+mindgrain map                 # 最顶层：目的、分法、每一支的结论和下级
+mindgrain map PyTorch         # 往下看一层
+mindgrain map PyTorch --all   # 下面的整棵树，只列 map
+mindgrain map --check         # 太挤、空着、没写进大纲、写进多处的地方
+```
+
+全部由脚本读出，只读，不经过 AI；`--json` 给 AI 用。上下级看文件夹，分组和结论看 map 里的大纲。脚本只报数得出来的情况，分得合不合理由人判断。
+
 ## Mac 应用
 
 独立安装，核心和 Node 都打包在内。编译只需要 Xcode 命令行工具、Node 和 pnpm：
@@ -79,6 +90,7 @@ agent 只收到文字和截图、只返回文字，读写文件都由核心完�
 - `src/notes.ts`：写文档、改名、删除的预览、写入和撤回。`src/inbox.ts`：待整理。
 - `src/side.ts`：旁路，把前置先记在旁边；主人可以是一次提问，也可以是一篇文档。
 - `src/docs.ts`：给文档记的题目和前置，手动改名、移动后对回来。
+- `src/tree.ts`：读出 map 树。
 - `src/recall.ts`：为一个问题找出相关的笔记和段落。
 - `src/agent.ts`：ACP 客户端。`src/app.ts`：应用设置。
 - `skills/`：在各个 agent 里使用时的对话方式。
