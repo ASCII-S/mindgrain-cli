@@ -283,3 +283,26 @@ test('旁路：主人是已有文档也能用；相近的由用户认；去掉�
   const z = (await s.call('side_add', { owner: a, term: '戊', quote: '' })).result.side[1]
   assert.equal((await s.call('side_remove', { key: z.key })).result.items.length, 0)
 })
+
+test('旁路：聊过的前置提前起草，只存不写；目录变过就不用旧的挂载；又聊过就作废', async (t) => {
+  const s = start(t)
+  fs.mkdirSync(path.join(s.vault, 'A'))
+  fs.writeFileSync(path.join(s.vault, 'A/戊是什么.md'), '---\ndoc: card\n---\n戊\n')
+  const map = path.join(s.vault, 'A/Topic.md'), outline = '---\ndoc: map\n---\n范围。\n- **一**\n  - [[戊是什么]]\n'
+  fs.writeFileSync(map, outline)
+  fs.appendFileSync(path.join(s.vault, '.mindgrain/config.yml'), 'skip: [{doc: map}]\n')
+  const { side } = (await s.call('side_add', { owner: { path: '甲是什么.md', title: '甲是什么' }, term: '丁', quote: '' })).result, id = side[0].item
+  assert.match((await s.call('side_draft', { id })).error, /还没有起草好/)
+  await s.call('capture_ask', { id, text: '是什么' })
+  const r = (await s.call('draft_ahead', { id })).result.items[0]
+  assert.equal(r.ahead.talk, r.talk.length)
+  assert.equal(fs.readFileSync(map, 'utf8'), outline)
+  assert.equal(fs.existsSync(path.join(s.vault, 'A/丁 是什么.md')), false, '确认前不写')
+  const d = (await s.call('side_draft', { id })).result
+  assert.deepEqual([d.title, d.map, d.files.length], ['丁 是什么', 'A/Topic.md', 1])
+  fs.appendFileSync(map, '别处改的\n')
+  const again = (await s.call('side_draft', { id })).result
+  assert.deepEqual([again.title, again.attach, again.files], ['丁 是什么', undefined, undefined])
+  const after = (await s.call('capture_ask', { id, text: '再问' })).result
+  assert.notEqual(after.ahead.talk, after.talk.length)
+})

@@ -101,8 +101,36 @@ final class Capture: ObservableObject {
     func study(_ id: String) {
         guard let c = items.first(where: { $0.id == id }) else { return }
         open(c)
+        if side.ready.contains(id) { return openAhead(c) }
         if c.talk.isEmpty { question = "\(c.text)是什么？" }
     }
+    /// 打开后台备好的草稿。
+    private func openAhead(_ c: Captured) {
+        guard !drafting else { return }
+        drafting = true
+        Task {
+            do { try await fill(try await core.call("side_draft", ["id": c.id])) } catch { self.error = error.localizedDescription }
+            drafting = false
+        }
+    }
+    /// 一篇篇确认：写入或跳过后自动到下一篇。
+    @Published var queue: [String] = []
+    /// 连着确认时，刚写好的上一篇
+    @Published var wrote: String?
+    /// 已经在逐篇确认；跳过的不再重新排进来
+    private var confirming = false
+    func confirmAll(_ ids: [String]) { (queue, wrote, confirming) = (ids, nil, true); advance() }
+    func advance() {
+        while let id = queue.first {
+            queue.removeFirst()
+            if side.ready.contains(id) { return study(id) }
+        }
+        let last = wrote
+        (wrote, confirming) = (nil, false)
+        open(nil)
+        if let last { notice = "已写入《\(noteName(last))》" }
+    }
+    func ready(for path: String) -> [String] { side.of(Side.Owner(path: path)).compactMap(\.item).filter(side.ready.contains) }
     /// 从前置回到它的主人。
     func parent(_ c: Captured) -> Captured? { side.owners(c.id).lazy.compactMap { n in self.items.first { $0.id == n.owner.id } }.first }
 
@@ -220,21 +248,27 @@ final class Capture: ObservableObject {
         (drafting, error) = (true, nil)
         Task {
             do {
-                let f = try await core.call("folders")
-                folders = f["folders"] as? [String] ?? []
-                maps = f["maps"] as? [String] ?? []
-                let again = hasDraft, chosen = map
-                let r = try await core.call("draft", p)
-                title = r["title"] as? String ?? ""
-                folder = r["folder"] as? String ?? ""
-                body = r["text"] as? String ?? ""
-                similar = r["similar"] as? [String] ?? []
-                (hasDraft, wish) = (true, "")
                 // 重写时保留用户选过的目录
-                choose(again ? chosen : r["map"] as? String ?? "")
+                let chosen = hasDraft ? map : nil
+                try await fill(try await core.call("draft", p), map: chosen)
             } catch { self.error = error.localizedDescription }
             drafting = false
         }
+    }
+    private func fill(_ r: JSON, map chosen: String? = nil) async throws {
+        let f = try await core.call("folders")
+        folders = f["folders"] as? [String] ?? []
+        maps = f["maps"] as? [String] ?? []
+        title = r["title"] as? String ?? ""
+        folder = r["folder"] as? String ?? ""
+        body = r["text"] as? String ?? ""
+        similar = r["similar"] as? [String] ?? []
+        (hasDraft, wish) = (true, "")
+        let m = chosen ?? r["map"] as? String ?? ""
+        if let a = r["attach"] as? JSON, chosen == nil {
+            dropAttach()
+            (map, attach, attached) = (m, a, FileDiff.list(r))
+        } else { choose(m) }
     }
 
     private func dropAttach() {
@@ -269,10 +303,14 @@ final class Capture: ObservableObject {
         error = nil
         var p: JSON = ["draft": draft, "id": c.id]
         if let attach { p["attach"] = attach }
+        // 单独点开一篇写入的，同一个主人的其他草稿也接着确认
+        if !confirming { queue = side.owners(c.id).flatMap { side.of($0.owner) }.compactMap(\.item).filter { $0 != c.id && side.ready.contains($0) } }
         Task {
             do {
-                saved = try await core.call("write", p)["path"] as? String
+                let path = try await core.call("write", p)["path"] as? String ?? ""
                 await refresh()
+                side.ahead(Side.Owner(path: path)) { id in self.items.first { $0.id == id }?.talk.isEmpty == false }
+                if queue.contains(where: side.ready.contains) { (wrote, confirming) = (path, true); advance() } else { (queue, wrote, confirming, saved) = ([], nil, false, path) }
             } catch { self.error = error.localizedDescription }
         }
     }

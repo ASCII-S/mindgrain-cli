@@ -47,10 +47,10 @@ struct CaptureView: View {
             VStack(alignment: .leading, spacing: 10) {
                 ForEach(capture.sorted, id: \.item.id) { c, child in
                     HStack(alignment: .firstTextBaseline) {
-                        Button { capture.open(c) } label: {
+                        Button { c.concept != nil ? capture.study(c.id) : capture.open(c) } label: {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(c.label).lineLimit(1)
-                                Text(child ? "前置" : c.concept != nil ? "前置 · 来自 \(c.concept?.from ?? "")" : c.temp ? "知识库 · 下次问知识库时清掉" : [c.app, c.title].filter { !$0.isEmpty }.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                Text(side.drafting.contains(c.id) ? "前置 · 正在起草" : side.ready.contains(c.id) ? "前置 · 草稿待确认" : child ? "前置" : c.concept != nil ? "前置 · 来自 \(c.concept?.from ?? "")" : c.temp ? "知识库 · 下次问知识库时清掉" : [c.app, c.title].filter { !$0.isEmpty }.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                             }
                             .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                         }
@@ -128,7 +128,7 @@ struct CaptureView: View {
                 Group {
                     if c.temp { Button("先留着") { capture.keep(c) }.help("放进待整理，下次问知识库时不清掉") }
                     else { Button("不留") { capture.discard(c) } }
-                    Button("沉淀成卡片", action: capture.makeDraft).buttonStyle(.borderedProminent)
+                    Button(c.concept != nil && c.talk.isEmpty ? "直接起草" : "沉淀成卡片", action: capture.makeDraft).buttonStyle(.borderedProminent)
                 }
                 .disabled(capture.asked != nil || c.id.isEmpty)
             }
@@ -175,6 +175,18 @@ struct CaptureView: View {
     }
 
     @ViewBuilder private var draft: some View {
+        if capture.wrote != nil || !capture.queue.isEmpty {
+            HStack {
+                if let w = capture.wrote {
+                    Text("已写入《\(noteName(w))》").lineLimit(1)
+                    Button("撤回") { Task { do { try await undoWrite(); capture.wrote = nil; await capture.refresh() } catch { capture.error = error.localizedDescription } } }.buttonStyle(.link)
+                }
+                Spacer()
+                if !capture.queue.isEmpty { Text("后面还有 \(capture.queue.count) 篇").foregroundStyle(.secondary) }
+                Button("跳过这篇") { capture.advance() }.buttonStyle(.link).help("草稿留着，以后从待整理里打开")
+            }
+            .font(.caption).disabled(capture.drafting)
+        }
         HStack {
             Button { capture.hasDraft = false } label: { Image(systemName: "chevron.left") }.buttonStyle(.borderless).help("返回对话")
             TextField("标题，也是复习时的问题", text: $capture.title).textFieldStyle(.roundedBorder).font(.headline)
@@ -229,8 +241,10 @@ struct CaptureView: View {
         Text("明天开始复习。").foregroundStyle(.secondary)
         let left = side.of(Side.Owner(path: path)).filter { $0.item != nil }
         if !left.isEmpty {
-            Text("还有 \(left.count) 个前置待学，可以现在接着弄懂，也可以以后从待整理里打开：").foregroundStyle(.secondary)
+            let ready = capture.ready(for: path), busy = left.filter { $0.item.map(side.drafting.contains) ?? false }.count
+            Text(busy > 0 ? "正在后台起草聊过的 \(busy) 个前置，可以收起，好了刘海会亮绿点。" : ready.isEmpty ? "还有 \(left.count) 个前置待学，可以现在接着弄懂，也可以以后从待整理里打开：" : "前置的草稿好了，看过再写入：").foregroundStyle(.secondary)
             SideBar(side: side, owner: Side.Owner(path: path), openNote: openNote, study: capture.study)
+            if !ready.isEmpty { Button("逐篇确认（\(ready.count)）") { capture.confirmAll(ready) }.buttonStyle(.borderedProminent) }
         }
         errorLine
         HStack {

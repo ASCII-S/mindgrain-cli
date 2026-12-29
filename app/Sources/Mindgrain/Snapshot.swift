@@ -135,7 +135,7 @@ enum Snapshot {
             d.nav.pinned = true
             d.show(.capture)
             await c.add(text: "Copy-on-write lets fork() share physical pages via the page table until one process writes.", image: nil, source: Source(app: "Google Chrome", title: "fork(2)", url: "https://man7.org/x"))
-            c.question = "这是什么意思？请用到“页表”和 inode 这两个词"
+            c.question = "这是什么意思？和页表有什么关系"
             c.ask()
             await wait { c.asked == nil }
             try? await Task.sleep(for: .milliseconds(300))
@@ -154,37 +154,45 @@ enum Snapshot {
                 mouse(.leftMouseDown, p); mouse(.leftMouseUp, p)
                 try? await Task.sleep(for: .milliseconds(500))
             }
-            await mark("页表", "s1-选中")
-            await mark("inode", nil)
-            print("前置：\(c.side.notes.map { "\($0.term) → \($0.path ?? "待学") 相近 \($0.maybe)" })，错误 \(c.side.error ?? "无")")
-            await save("s2-记下")
+            print("回答：\(c.current?.talk.last?.text ?? "")")
             let main = c.current!
-            c.open(nil)
-            await save("s3-待整理")
-            guard let item = c.side.of(main.owner).first(where: { $0.item != nil })?.item else { return print("没有待学的") }
-            c.study(item)
-            await save("s4-单独弄懂")
-            c.ask()
-            await wait { c.asked == nil }
-            await save("s5-独立讲解")
-            // 先写主卡，再写前置
+            await mark("页表", nil)
+            for t in ["TLB", "缺页异常"] { c.side.add(main.owner, t, "") }
+            try? await Task.sleep(for: .milliseconds(600))
+            // 前两个聊过，第三个没聊
+            for t in ["页表", "TLB"] {
+                guard let id = c.side.of(main.owner).first(where: { $0.term == t })?.item else { print("没记下 \(t)"); continue }
+                c.study(id)
+                c.ask()
+                await wait { c.asked == nil }
+            }
             c.open(main)
             c.makeDraft()
             await wait { !c.drafting && !c.attaching }
-            await save("s6-主卡草稿")
             c.write()
             await wait { c.saved != nil || c.error != nil }
-            let card = c.saved ?? ""
-            await save("s7-主卡写好")
-            c.study(item)
-            c.makeDraft()
-            await wait { !c.drafting && !c.attaching }
-            await save("s8-前置草稿")
-            print("前置成稿《\(c.title)》\n\(c.body)")
+            let card = c.saved ?? "", began = Date.now
+            await save("s1-主卡写好")
+            await wait { c.side.drafting.isEmpty }
+            await wait { c.side.drafting.isEmpty }
+            print("后台起草用时 \(Int(-began.timeIntervalSinceNow)) 秒，待确认 \(c.ready(for: card).count)，错误 \(c.side.error ?? "无")")
+            await save("s2-草稿好了")
+            if let one = c.ready(for: card).first { c.study(one) }
+            await wait { c.hasDraft && !c.drafting && !c.attaching }
+            await save("s3-确认第一篇")
+            let first = c.title
+            c.write()
+            await wait { c.wrote != nil || c.error != nil }
+            await wait { c.hasDraft && !c.drafting && !c.attaching }
+            await save("s4-自动到第二篇")
+            print("第一篇《\(first)》，接着《\(c.title)》，错误 \(c.error ?? "无")，挂载 \(c.attachError ?? "正常 \(c.attached.count)")")
             c.write()
             await wait { c.saved != nil || c.error != nil }
-            print("写入 \(c.saved ?? "")，错误 \(c.error ?? "无")，旁路还剩 \(c.side.notes.count)")
-            print("主卡元数据：\((try? String(contentsOfFile: d.review.vault + "/" + card, encoding: .utf8))?.prefix(330) ?? "读不到 \(card)")")
+            await save("s5-都写好")
+            c.open(nil)
+            await c.refresh()
+            await save("s6-待整理")
+            print("旁路剩 \(c.side.notes.map(\.term))；主卡：\((try? String(contentsOfFile: d.review.vault + "/" + card, encoding: .utf8))?.prefix(260) ?? "读不到")")
         }
         /// 从指定浏览器进程取选中位置附近的正文。
         func page(_ pid: Int32) async {

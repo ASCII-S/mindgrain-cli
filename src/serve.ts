@@ -62,7 +62,7 @@ const talk = (c: inbox.Captured) => c.talk.map((t) => `${t.from === 'user' ? '�
 const ALONE = '“那句话”只用来判断这个词指的是哪个意思。把它当作一个独立的知识点：是什么、解决什么问题、怎么工作、一般用在哪里、边界或常见误解。不要只围绕那句话或那一个场景讲，那个场景最多作为几个例子之一。'
 
 export const askPrompt = (c: inbox.Captured, question: string) => `${c.concept ? '用户在学别的内容时遇到一个还不懂的知识点，想先弄懂它。' : '用户在电脑上看到下面的内容，想弄懂它。'}${RULE}
-${c.concept ? `${ALONE}\n` : ''}${c.context && !c.context.off ? '网页内容里【选中：…】标的就是用户选中的地方，按它在上下文里的意思讲；网页里无关的部分不用理会。\n' : ''}先直接回答，再讲清为什么；首次出现的术语顺手解释。材料里没有、靠你自己的知识补充的，要说明。十五行以内。
+${c.concept ? `${ALONE}\n` : ''}${c.context && !c.context.off ? '网页内容里【选中：…】标的就是用户选中的地方，按它在上下文里的意思讲；网页里无关的部分不用理会。\n' : ''}先直接回答，再讲清为什么。术语直接用，不要在后面加括号解释或附英文；用户遇到不懂的词，会自己选中它单独去问。只有某个词不说清就答不了这个问题时，才用一句话讲它。材料里没有、靠你自己的知识补充的，要说明。十五行以内。
 
 ${captured(c)}
 ${c.talk.length ? `\n<之前的对话>\n${talk(c)}\n</之前的对话>\n` : ''}
@@ -259,7 +259,7 @@ export class Service {
   #text() { return fs.readFileSync(path.join(this.#vault(), CONFIG_PATH), 'utf8') }
 
   /** 复习之外的请求按用途分开排队，互不等待。 */
-  static role = (method: string): Role => (/^(capture_ask|capture_context|vault_ask|suggest_titles)$/.test(method) ? 'ask' : /^(draft|edit|attach)$/.test(method) ? 'write' : 'review')
+  static role = (method: string): Role => (/^(capture_ask|capture_context|vault_ask|suggest_titles)$/.test(method) ? 'ask' : /^(draft|draft_ahead|edit|attach)$/.test(method) ? 'write' : 'review')
 
   /** 不用 agent、马上能做完的，不排队；边听回答边记前置时不能等。 */
   static instant = (method: string) => method.startsWith('side_')
@@ -284,6 +284,32 @@ export class Service {
       if (old) old.after = after
       else if (after !== before) p.changes.push({ path: doc, before, after })
     }
+  }
+
+  async #draft(id: string, draft?: Draft, text?: string) {
+    const c = inbox.keep(id), vault = this.#vault(), { config, today, g } = this.#open(), list = folders(vault, config)
+    const known = maps(vault, config)
+    const guide = config.guide && fs.readFileSync(insideVault(vault, config.guide).abs, 'utf8')
+    const blocks: Block[] = [{ type: 'text', text: draftPrompt(c, { guide, folders: list, maps: known, last: draft?.text, wish: text }) }]
+    if (c.image) blocks.push({ type: 'image', mimeType: 'image/png', data: fs.readFileSync(c.image).toString('base64') })
+    const agent = this.#agent('write')
+    await agent.renew()
+    const d = parseDraft(await agent.prompt(blocks))
+    const map = known.find((m) => m.path === d.map.replace(/[：:].*$/, '').trim())?.path
+    return {
+      title: d.title, map: map ?? '', folder: map ? path.posix.dirname(map) : list.includes(d.folder) ? d.folder : draft?.folder ?? list.find((f) => f.endsWith('_inbox')) ?? list[0] ?? '.',
+      text: finishCard(config, d.text, today),
+      similar: search(vault, d.title.split(/[\s，。？、（）()的和与是]+/).filter((w) => w.length > 1), 12).map((h) => h.path).filter((p) => g.docs.has(p)).slice(0, 4),
+    }
+  }
+  async #attach(file: string, draft: Draft) {
+    const { abs, rel } = insideVault(this.#vault(), file), title = safeName(draft.title)
+    const before = fs.readFileSync(abs, 'utf8'), agent = this.#agent('write')
+    await agent.renew()
+    const after = applyEdits(before, await agent.prompt(attachPrompt(rel, before, title, draft.text)))
+    checkAttach(before, after, title)
+    const change = { path: rel, before, after }
+    return { attach: { change, title }, files: preview({ changes: [change] }).files }
   }
 
   readonly methods: Record<string, (p: Params, emit: Emit) => unknown> = {
@@ -455,21 +481,23 @@ export class Service {
     },
     search: ({ text = '' }) => ({ hits: text.trim() ? search(this.#vault(), text.split(/\s+/), 20) : [] }),
     /** 把一条收集起草成卡片。带 draft 和 text 时，是按要求改上一稿。 */
-    draft: async ({ id = '', draft, text }) => {
-      const c = inbox.keep(id), vault = this.#vault(), { config, today, g } = this.#open(), list = folders(vault, config)
-      const known = maps(vault, config)
-      const guide = config.guide && fs.readFileSync(insideVault(vault, config.guide).abs, 'utf8')
-      const blocks: Block[] = [{ type: 'text', text: draftPrompt(c, { guide, folders: list, maps: known, last: draft?.text, wish: text }) }]
-      if (c.image) blocks.push({ type: 'image', mimeType: 'image/png', data: fs.readFileSync(c.image).toString('base64') })
-      const agent = this.#agent('write')
-      await agent.renew()
-      const d = parseDraft(await agent.prompt(blocks))
-      const map = known.find((m) => m.path === d.map.replace(/[：:].*$/, '').trim())?.path
-      return {
-        title: d.title, map: map ?? '', folder: map ? path.posix.dirname(map) : list.includes(d.folder) ? d.folder : draft?.folder ?? list.find((f) => f.endsWith('_inbox')) ?? list[0] ?? '.',
-        text: finishCard(config, d.text, today),
-        similar: search(vault, d.title.split(/[\s，。？、（）()的和与是]+/).filter((w) => w.length > 1), 12).map((h) => h.path).filter((p) => g.docs.has(p)).slice(0, 4),
-      }
+    draft: ({ id = '', draft, text }) => this.#draft(id, draft, text),
+    /** 后台提前起草，连挂到哪里也备好；只存着，等用户确认。 */
+    draft_ahead: async ({ id = '' }) => {
+      const talk = inbox.get(id).talk.length
+      const d = await this.#draft(id)
+      // 没挂上不要紧，打开时会再试
+      const at = d.map ? await this.#attach(d.map, d).catch(() => undefined) : undefined
+      if (inbox.has(id)) inbox.save({ ...inbox.get(id), ahead: { talk, draft: { ...d, ...at } } })
+      return this.#side()
+    },
+    /** 取出备好的草稿。目录在这期间变过的话，挂载要重新做。 */
+    side_draft: ({ id = '' }) => {
+      const a = inbox.get(id).ahead
+      if (!a) throw new Error('还没有起草好')
+      const { attach, files, ...d } = a.draft as { attach?: Attach; files?: unknown }
+      const file = attach && path.join(this.#vault(), attach.change.path)
+      return file && fs.existsSync(file) && fs.readFileSync(file, 'utf8') === attach.change.before ? { ...d, attach, files } : d
     },
     /** 按要求修改已有文档，只返回改动，不写入。 */
     edit: async ({ path: file = '', text = '' }) => {
@@ -480,15 +508,9 @@ export class Service {
       return preview({ changes: [{ path: rel, before, after: applyEdits(before, await agent.prompt(editPrompt(rel, before, text))) }] })
     },
     /** 预览把卡片挂到哪个目录的哪个分支，只能加行。 */
-    attach: async ({ path: file = '', draft }) => {
+    attach: ({ path: file = '', draft }) => {
       if (!draft) throw new Error('没有卡片')
-      const { abs, rel } = insideVault(this.#vault(), file), title = safeName(draft.title)
-      const before = fs.readFileSync(abs, 'utf8'), agent = this.#agent('write')
-      await agent.renew()
-      const after = applyEdits(before, await agent.prompt(attachPrompt(rel, before, title, draft.text)))
-      checkAttach(before, after, title)
-      const change = { path: rel, before, after }
-      return { attach: { change, title }, files: preview({ changes: [change] }).files }
+      return this.#attach(file, draft)
     },
     /** 打开“修改”时先把 agent 启动好，接着起名就不用等。 */
     warm: () => { this.#agent('ask').warm().catch(() => {}); return {} },

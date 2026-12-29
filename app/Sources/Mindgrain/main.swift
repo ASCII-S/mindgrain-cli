@@ -90,7 +90,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldHandleReopen(_ a: NSApplication, hasVisibleWindows: Bool) -> Bool { show(nav.tab); return false }
 
     private func view(base: Bool) -> RootView {
-        RootView(base: base, fly: fly, nav: nav, edit: edit, review: review, capture: capture, notes: notes) { [weak self] in
+        RootView(base: base, fly: fly, nav: nav, edit: edit, review: review, capture: capture, side: capture.side, notes: notes) { [weak self] in
             guard let self else { return }
             switch $0 {
             case .collapse: collapse()

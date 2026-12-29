@@ -132,11 +132,12 @@ struct RootView: View {
     @ObservedObject var edit: Edit
     @ObservedObject var review: Review
     @ObservedObject var capture: Capture
+    @ObservedObject var side: Side
     let notes: Notes
     let act: (Action) -> Void
     enum Action { case collapse, shoot, settings, quit }
 
-    private var busy: Bool { review.talking || capture.asked != nil || capture.drafting || edit.busy }
+    private var busy: Bool { review.talking || capture.asked != nil || capture.drafting || edit.busy || !side.drafting.isEmpty }
 
     private var expanded: Bool { nav.expanded && !base }
     private var notch: CGSize { base ? nav.home : nav.notch }

@@ -20,12 +20,29 @@ final class Side: ObservableObject {
     }
     @Published private(set) var notes: [Note] = []
     @Published var error: String?
+    /// 正在后台起草的、起草好等确认的待学条目
+    @Published private(set) var drafting: Set<String> = []
+    @Published private(set) var ready: Set<String> = []
     /// 待学条目变了，用到它的界面跟着更新
     var changed: (JSON) -> Void = { _ in }
     let core: Core
     init(_ core: Core) { self.core = core }
 
-    func load(_ r: JSON) { notes = (r["side"] as? [JSON] ?? []).map(Note.init) }
+    func load(_ r: JSON) {
+        notes = (r["side"] as? [JSON] ?? []).map(Note.init)
+        ready = Set((r["items"] as? [JSON] ?? []).filter { i in (i["ahead"] as? JSON)?["talk"] as? Int == (i["talk"] as? [JSON])?.count }.compactMap { $0["id"] as? String })
+    }
+    /// 主人成文后，把已经聊过的前置在后台起草好。没聊过的不动。
+    func ahead(_ o: Owner, talked: (String) -> Bool) {
+        for id in of(o).compactMap(\.item) where talked(id) && !ready.contains(id) && !drafting.contains(id) {
+            drafting.insert(id)
+            Task {
+                do { let r = try await core.call("draft_ahead", ["id": id]); load(r); changed(r) }
+                catch { self.error = "“\(notes.first { $0.item == id }?.term ?? "前置")”没能起草：\(error.localizedDescription)" }
+                drafting.remove(id)
+            }
+        }
+    }
     func of(_ o: Owner) -> [Note] { notes.filter { $0.owner.same(o) } }
     /// 这一条待学的是谁的前置
     func owners(_ item: String) -> [Note] { notes.filter { $0.item == item } }
@@ -69,8 +86,12 @@ struct SideBar: View {
         HStack(spacing: 5) {
             Button { if let p = n.path { openNote(p) } else if let i = n.item { study?(i) } } label: {
                 HStack(spacing: 4) {
-                    Image(systemName: n.path != nil ? "checkmark.circle.fill" : "circle.dashed").foregroundStyle(n.path != nil ? .green : .orange)
+                    let ready = n.item.map(side.ready.contains) ?? false
+                    if n.item.map(side.drafting.contains) ?? false { ProgressView().controlSize(.mini) } else {
+                        Image(systemName: n.path != nil ? "checkmark.circle.fill" : ready ? "doc.text.fill" : "circle.dashed").foregroundStyle(n.path != nil ? .green : ready ? .blue : .orange)
+                    }
                     Text(n.term).lineLimit(1)
+                    if ready { Text("待确认").foregroundStyle(.secondary) }
                 }
                 .contentShape(Rectangle())
             }
