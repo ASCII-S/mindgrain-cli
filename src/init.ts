@@ -46,6 +46,7 @@ export function draftConfig(vault: string): Config {
 }
 
 export const SPEC = '知识库规范.md'
+export const spec = () => fs.readFileSync(new URL('../templates/spec.md', import.meta.url), 'utf8')
 const POINTER = `写知识库文档前，先读根目录的《${SPEC}》，按它的布局和格式写。`
 type File = { path: string; text: string; append?: true }
 export type InitPlan = { config: Config; files: File[]; summary: { mode: NonNullable<Config['mode']>; empty: boolean; files: string[]; questions: number; without: number } }
@@ -67,9 +68,9 @@ export function planInit(vault: string, mode?: Config['mode']): InitPlan {
     return plan({ ...c, mode: mode ?? (c.card && c.skip.length ? 'standard' : 'external') })
   }
   const today = process.env.MINDGRAIN_TODAY ?? new Date().toLocaleDateString('sv')
-  const map = (purpose: string, rule: string) => `---\ndoc: map\ncreated: ${today}\n---\n# 目的\n${purpose}\n# 大纲\n${rule}\n# 待解问题\n`
+  const map = (purpose: string, rule: string) => `---\ndoc: map\ncreated: ${today}\n---\n# 目的\n${purpose}\n# 核心结论\n待定。\n# 大纲\n${rule}\n# 待解问题\n`
   const files: File[] = [
-    { path: SPEC, text: fs.readFileSync(new URL('../templates/spec.md', import.meta.url), 'utf8') },
+    { path: SPEC, text: spec() },
     { path: `${safeName(path.basename(path.resolve(vault))) || '知识库'}.md`, text: map('这个知识库的总目录。', '按主题分，一个主题一个文件夹。\n- **待归位**：还没想好放哪的卡片。\n  - [[_inbox]]') },
     { path: '_inbox/_inbox.md', text: map('暂存还没想好放哪的卡片，同一主题攒多了再单独建文件夹。', '不分组。') },
   ]

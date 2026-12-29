@@ -7,7 +7,7 @@ import { CONTENT, open, preview, REVIEW, writePlan, type Options } from './comma
 import { CONFIG_PATH, editable, frozen, parseConfig } from './config.ts'
 import { insideVault } from './files.ts'
 import * as inbox from './inbox.ts'
-import { init, planInit } from './init.ts'
+import { init, planInit, spec } from './init.ts'
 import { applyEdits, checkAttach, finishCard, folders, maps, planDelete, planRename, safeName, sampleFront, type Change, type MapInfo, type Plan } from './notes.ts'
 import { shortAnswer } from './markdown.ts'
 import { recall, type Found } from './recall.ts'
@@ -109,27 +109,24 @@ const linked = (c: inbox.Captured): inbox.Captured => ({
   }) } : t)),
 })
 
-export const draftPrompt = (c: inbox.Captured, o: { guide?: string; front?: string; known?: { term: string; card: string }[]; folders: string[]; maps?: MapInfo[]; last?: string; wish?: string }) => `把下面这次学习整理成知识库里的一张卡片。${RULE}
+export const draftPrompt = (c: inbox.Captured, o: { guide: string; front?: string; known?: { term: string; card: string }[]; folders: string[]; maps?: MapInfo[]; last?: string; wish?: string }) => `把下面这次学习整理成知识库里的一张卡片。${RULE}
 
 - 一张卡片只回答一个问题，标题就是这个问题的正向问句。
 - 以用户自己讲清楚的内容为主，改正错误，补上关键遗漏；用户没弄懂的不要写成结论。
 - 只写材料和对话里有依据的内容。没有出处或不确定的，不要在正文里逐句标“未核实”，只在“参考”里用一句话统一说明是哪些。有链接就写进参考。
 - prerequisites 留空。
-${c.concept ? `- ${ALONE}标题、简略回答和分类都不要提到“遇到它的地方”，让没看过那里的人也能读懂。对话没讲到的基本内容可以补上。没有出处的内容不要逐句标注，只在“参考”里用一句话统一说明哪些部分未核实。\n` : ''}${c.notes ? '- [[…]] 是已有的笔记：用到它们的地方保留链接，不要大段重抄。“笔记以外的补充”没有出处，写进去要标“未核实”。\n' : ''}${o.guide ? `- 格式和写法遵守下面的写作规则；其中要求调研、改目录或再次确认的步骤现在不做。
+${c.concept ? `- ${ALONE}标题、简略回答和分类都不要提到“遇到它的地方”，让没看过那里的人也能读懂。对话没讲到的基本内容可以补上。没有出处的内容不要逐句标注，只在“参考”里用一句话统一说明哪些部分未核实。\n` : ''}${c.notes ? '- [[…]] 是已有的笔记：用到它们的地方保留链接，不要大段重抄。“笔记以外的补充”没有出处，写进去要标“未核实”。\n' : ''}- 格式和写法遵守下面的写作规则；其中要求调研、改目录或再次确认的步骤现在不做。“简略回答”里不加括号解释，保持好读，术语放到“详细回答”里解释。
 
 <写作规则>
 ${o.guide}
 </写作规则>
-` : `- 正文固定三段：“# 简略回答”（三句以内，单独读也能回答标题的问题）；“# 详细回答”（按内容分小节，先说结论再说依据，流程写成步骤，对比写成表格）；“## 参考”（脚注定义）。
-- 有出处的关键事实、数字和版本用脚注 [^1] 标出处，编号对应“参考”里的定义；没有出处就不写脚注。
-- 写到只看这张卡片就能懂：“详细回答”里首次出现的缩写和术语，当场用一句话解释；“简略回答”里不加括号解释，保持好读。
-${o.front ? `- 元数据的字段照下面这张已有卡片写，只学字段，不抄内容；学习记录、评分和拿不准的字段留空。
+${o.front ? `- 元数据的字段以下面这张已有卡片为准，只学字段，不抄内容；学习记录、评分和拿不准的字段留空。
 
 <元数据示例>
 ${o.front}
 </元数据示例>
-` : ''}`}
-${o.known?.length ? `下面这些术语已经有自己的卡片。正文里第一次用到时写成给出的链接，不要再解释它，也不要加括号说明；其他术语仍按上面的要求处理。
+` : ''}
+${o.known?.length ? `下面这些术语已经有自己的卡片。正文里第一次用到时写成给出的链接，不要再解释它，也不要加括号说明；这一条优先于写作规则，其他术语仍按写作规则处理。
 ${o.known.map((k) => `- ${k.term}：[[${k.card}|${k.term}]]`).join('\n')}
 
 ` : ''}${o.maps?.length ? `目录文档（卡片要挂到其中一个下面，选主题最贴切的；都不合适就写“无”）：
@@ -313,9 +310,9 @@ export class Service {
     const c = inbox.keep(id), vault = this.#vault(), { config, today, g } = this.#open(), list = folders(vault, config)
     // 挂到目录要改目录文档，外部库里不做
     const known = frozen(config) ? [] : maps(vault, config)
-    // 写作规则可有可无；写明的文件被删掉了，就用自带的格式
-    const guide = config.guide && fs.existsSync(path.join(vault, config.guide)) ? fs.readFileSync(insideVault(vault, config.guide).abs, 'utf8') : undefined
-    const blocks: Block[] = [{ type: 'text', text: draftPrompt(c, { guide, front: guide ? undefined : sampleFront(vault, config), known: this.#side().side.filter((n) => n.owner.id === id && n.path).map((n) => ({ term: n.term, card: path.posix.basename(n.path!, '.md') })), folders: list, maps: known, last: draft?.text, wish: text }) }]
+    // 库里没写明写作规则，或那个文件被删掉了，就用自带的规范
+    const own = config.guide && fs.existsSync(path.join(vault, config.guide)) ? fs.readFileSync(insideVault(vault, config.guide).abs, 'utf8') : undefined, guide = own ?? spec()
+    const blocks: Block[] = [{ type: 'text', text: draftPrompt(c, { guide, front: own ? undefined : sampleFront(vault, config), known: this.#side().side.filter((n) => n.owner.id === id && n.path).map((n) => ({ term: n.term, card: path.posix.basename(n.path!, '.md') })), folders: list, maps: known, last: draft?.text, wish: text }) }]
     if (c.image) blocks.push({ type: 'image', mimeType: 'image/png', data: fs.readFileSync(c.image).toString('base64') })
     const agent = this.#agent('write')
     await agent.renew()

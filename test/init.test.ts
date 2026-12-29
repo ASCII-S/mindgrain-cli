@@ -37,10 +37,10 @@ test('空文件夹：先预览；保存后有规范和总目录，写进去的�
 
 test('规范里的例子，脚本都读得出来', (t) => {
   const [, map = '', card = ''] = [...fs.readFileSync('templates/spec.md', 'utf8').matchAll(/```markdown\n([\s\S]*?)```/g)].reduce<string[]>((a, m) => [...a, m[1]!], [''])
-  const s = vault(t, { '主题/主题.md': map, '主题/某个问题.md': card, '主题/子主题/子主题.md': map })
+  const s = vault(t, { '主题/主题.md': map, '主题/子 map 或 card.md': card })
   const n = findMap(readTree(s.v, parseConfig('skip: [{doc: map}]\ncard: {match: {doc: card}, question: filename}\n')), '主题')
-  assert.deepEqual([n.purpose, n.rule, n.unlinked], ['一句话：为什么学，范围到哪里。', '一句话：这一层按什么分，按什么顺序排。', []])
-  assert.deepEqual(n.branches, [{ label: '分支名', claim: '这一支的结论。', children: ['主题/某个问题.md', '主题/子主题/子主题.md'], refs: [] }])
+  assert.deepEqual([n.purpose, n.rule, n.unlinked], ['一句话：为什么学，范围到哪里为止。', '一两句：本层按什么维度切，按什么顺序排（时间或流程 / 结构 / 重要性）。', []])
+  assert.deepEqual(n.branches, [{ group: '分组', label: '分支', claim: '一句话结论。', children: ['主题/子 map 或 card.md'], refs: [] }])
   assert.equal(shortAnswer(card), '三句以内，单独读也能回答文件名的问题。')
 })
 
