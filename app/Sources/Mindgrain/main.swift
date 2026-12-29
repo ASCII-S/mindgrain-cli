@@ -1,5 +1,4 @@
 import AppKit
-import Carbon.HIToolbox
 import SwiftUI
 
 @MainActor
@@ -17,7 +16,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var panelHost: NotchHost!
     private var hovering: Task<Void, Never>?
     private(set) var settingsWindow: NSWindow?
-    private var hotKeys: [EventHotKeyRef?] = []
 
     func applicationDidFinishLaunching(_ n: Notification) {
         (bar, panel) = (NotchPanel(), NotchPanel())
@@ -74,7 +72,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         mainMenu()
-        registerHotKeys()
+        HotKeys.shared.run = { [weak self] in
+            switch $0 { case .review: self?.toggleReview(); case .ask: self?.askSelection(); case .shoot: self?.shoot() }
+        }
+        HotKeys.shared.register()
         // 先取好题并备好 agent，呼出时不用等
         review.appear()
         if let i = CommandLine.arguments.firstIndex(of: "--snapshot"), CommandLine.arguments.count > i + 1 {
@@ -246,27 +247,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         add("Mindgrain", [("设置…", #selector(showSettings), ","), ("隐藏", #selector(NSApplication.hide), "h"), ("退出 Mindgrain", #selector(NSApplication.terminate), "q")])
         add("编辑", [("撤销", Selector(("undo:")), "z"), ("重做", Selector(("redo:")), "Z"), ("剪切", #selector(NSText.cut), "x"), ("复制", #selector(NSText.copy), "c"), ("粘贴", #selector(NSText.paste), "v"), ("全选", #selector(NSText.selectAll), "a"), ("关闭窗口", #selector(NSWindow.performClose), "w")])
         NSApp.mainMenu = main
-    }
-
-    /// 全局快捷键 ⌃⌥R、⌃⌥Q、⌃⌥S。
-    private func registerHotKeys() {
-        var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
-        InstallEventHandler(GetApplicationEventTarget(), { _, event, _ in
-            var id = EventHotKeyID()
-            GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID), nil, MemoryLayout<EventHotKeyID>.size, nil, &id)
-            let key = id.id
-            Task { @MainActor in
-                let d = NSApp.delegate as? AppDelegate
-                switch key { case 1: d?.toggleReview(); case 2: d?.askSelection(); default: d?.shoot() }
-            }
-            return noErr
-        }, 1, &spec, nil, nil)
-        for (n, key) in [kVK_ANSI_R, kVK_ANSI_Q, kVK_ANSI_S].enumerated() {
-            var ref: EventHotKeyRef?
-            let r = RegisterEventHotKey(UInt32(key), UInt32(controlKey | optionKey), EventHotKeyID(signature: OSType(0x4D47_524E), id: UInt32(n + 1)), GetApplicationEventTarget(), 0, &ref)
-            if r != noErr { NSLog("第 %d 个快捷键注册失败：%d", n + 1, r) }
-            hotKeys.append(ref)
-        }
     }
 }
 

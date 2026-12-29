@@ -38,7 +38,7 @@ enum Selection {
 
     /// 有些应用不提供选中的文字，就模拟一次复制，再把剪贴板恢复原样。
     private static func copied() async -> String? {
-        for _ in 0..<20 where !CGEventSource.flagsState(.combinedSessionState).intersection([.maskControl, .maskAlternate]).isEmpty {
+        for _ in 0..<20 where !CGEventSource.flagsState(.combinedSessionState).intersection([.maskControl, .maskAlternate, .maskShift, .maskCommand]).isEmpty {
             try? await Task.sleep(for: .milliseconds(30))
         }
         let board = NSPasteboard.general

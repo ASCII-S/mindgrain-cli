@@ -1,4 +1,5 @@
 import AppKit
+import Carbon.HIToolbox
 
 /// 开发时检查界面：把几个阶段各存一张图，然后退出。会真的写入，只能对着测试用的知识库运行。
 @MainActor
@@ -17,6 +18,7 @@ enum Snapshot {
         let parts = CommandLine.arguments.drop { $0 != "--snapshot" }.dropFirst(2)
         if parts.isEmpty || parts.contains("review") { await reviewing() }
         if parts.isEmpty || parts.contains("notch") { await notch() }
+        if parts.isEmpty || parts.contains("keys") { await hotkeys() }
         if parts.isEmpty || parts.contains("copy") { await formats() }
         if parts.isEmpty || parts.contains("ask") { await asking() }
         NSApp.terminate(nil)
@@ -87,6 +89,43 @@ enum Snapshot {
             print("收回后：光 \(d.fly.spot == nil ? "没了" : "还在")，箭头可见 \(shown?() ?? -1)")
             d.fly.pointer = { NSEvent.mouseLocation }
             d.fly.stop()
+        }
+        /// 录制、冲突、恢复默认，以及只配 ⌥ 的组合真的能触发。结束后还原设置。
+        func hotkeys() async {
+            let k = HotKeys.shared, old = k.combos, run = k.run
+            var hit: [HotKeys.Action] = []
+            k.run = { hit.append($0) }
+            func press(_ code: UInt16, _ c: String, _ m: NSEvent.ModifierFlags) {
+                if let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: m, timestamp: 0, windowNumber: 0, context: nil, characters: c, charactersIgnoringModifiers: c, isARepeat: false, keyCode: code) { k.take(e) }
+            }
+            print("默认：\(HotKeys.Action.allCases.map(k.label))，注册失败 \(k.errors)")
+            k.record(.ask); press(12, "q", []); print("单独按 Q：\(k.errors[.ask] ?? "")，还在录 \(k.recording != nil)")
+            press(15, "r", [.control, .option]); print("和复习相同：\(k.errors[.ask] ?? "")")
+            d.showSettings()
+            await save("k1-录制中", d.settingsWindow)
+            k.record(.ask); press(53, "\u{1b}", []); print("Esc 后：\(k.label(.ask))，还在录 \(k.recording != nil)")
+            k.record(.ask); press(80, "", [.option, .function]); print("录好：\(k.label(.ask))，注册失败 \(k.errors)")
+            await save("k2-录好", d.settingsWindow)
+            // 像真的手按：先按住修饰键，再按 F19，再松开
+            for (name, mods, flags, held) in [("⌥F19", optionKey, CGEventFlags.maskAlternate, [58]), ("⌃⌥F19", controlKey | optionKey, [.maskControl, .maskAlternate], [59, 58])] {
+                k.set(.ask, HotKeys.Combo(80, mods, "F19"))
+                hit = []
+                func send(_ key: Int, _ down: Bool, _ f: CGEventFlags) async {
+                    let e = CGEvent(keyboardEventSource: CGEventSource(stateID: .hidSystemState), virtualKey: CGKeyCode(key), keyDown: down)
+                    e?.flags = f
+                    e?.post(tap: .cghidEventTap)
+                    try? await Task.sleep(for: .milliseconds(30))
+                }
+                for h in held { await send(h, true, flags) }
+                await send(80, true, flags.union(.maskSecondaryFn)); await send(80, false, flags.union(.maskSecondaryFn))
+                for h in held { await send(h, false, []) }
+                try? await Task.sleep(for: .milliseconds(400))
+                print("按下 \(name)，触发 \(hit)，允许模拟按键 \(AXIsProcessTrusted())，可发送 \(CGPreflightPostEventAccess())，注册失败 \(k.errors)")
+            }
+            k.reset(); print("恢复默认：\(HotKeys.Action.allCases.map(k.label))")
+            for (a, c) in old where k.combos[a] != c { k.set(a, c) }
+            k.run = run
+            d.settingsWindow?.close()
         }
         func formats() async {
             await wait { r.stage == .asking }

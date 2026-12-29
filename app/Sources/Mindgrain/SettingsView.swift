@@ -71,6 +71,7 @@ struct SettingsView: View {
                 HStack { Text(settings.vault.isEmpty ? "还没有选择" : settings.vault).lineLimit(1).truncationMode(.head); Spacer(); Button("更换…", action: chooseVault) }
                 Toggle("开机时启动", isOn: Binding(get: { settings.login }, set: settings.setLogin))
             }
+            HotKeysSection()
             Section("每类任务用哪个 agent") {
                 ForEach(Settings.roles, id: \.0) { role, name, hint in
                     let now = settings.use[role] ?? ("", "")

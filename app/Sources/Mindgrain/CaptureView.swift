@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct CaptureView: View {
+    @ObservedObject private var keys = HotKeys.shared
     @ObservedObject var capture: Capture
     let shoot: () -> Void
     let openNote: (String) -> Void
@@ -39,7 +40,7 @@ struct CaptureView: View {
         }
         errorLine
         if capture.items.isEmpty {
-            Text("在任何软件里选中文字，按 ⌃⌥Q 提问；按 ⌃⌥S 框选截图。\n收下的内容先放在这里，确认后才写进知识库。").foregroundStyle(.secondary).lineSpacing(4)
+            Text("在任何软件里选中文字，按 \(keys.label(.ask)) 提问；按 \(keys.label(.shoot)) 框选截图。\n收下的内容先放在这里，确认后才写进知识库。").foregroundStyle(.secondary).lineSpacing(4)
         }
         ScrollView {
             VStack(alignment: .leading, spacing: 10) {
