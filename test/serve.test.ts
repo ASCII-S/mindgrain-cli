@@ -250,6 +250,10 @@ test('旁路：回答途中就能记前置；已有的直接关联，没有的�
   await s.call('capture_ask', { id: n.item, text: '是什么' })
   assert.match(s.log(), /独立讲/)
 
+  // 起草时，有卡片的术语给链接，没有的不给
+  await s.call('draft', { id: c.id })
+  assert.match(s.log(), /^已有 \[\[甲是什么\|甲\]\]$/m)
+
   // 先写主卡：已有的前置写进去，没学的继续留着
   const text = '---\ndoc: card\nprerequisites:\n---\n正文\n'
   await s.call('write', { draft: { title: '主题怎么用', folder: '.', text }, id: c.id })

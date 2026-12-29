@@ -103,7 +103,7 @@ const linked = (c: inbox.Captured): inbox.Captured => ({
   }) } : t)),
 })
 
-export const draftPrompt = (c: inbox.Captured, o: { guide?: string; folders: string[]; maps?: MapInfo[]; last?: string; wish?: string }) => `把下面这次学习整理成知识库里的一张卡片。${RULE}
+export const draftPrompt = (c: inbox.Captured, o: { guide?: string; known?: { term: string; card: string }[]; folders: string[]; maps?: MapInfo[]; last?: string; wish?: string }) => `把下面这次学习整理成知识库里的一张卡片。${RULE}
 
 - 一张卡片只回答一个问题，标题就是这个问题的正向问句。
 - 以用户自己讲清楚的内容为主，改正错误，补上关键遗漏；用户没弄懂的不要写成结论。
@@ -115,7 +115,10 @@ ${c.concept ? `- ${ALONE}标题、简略回答和分类都不要提到“遇到�
 ${o.guide}
 </写作规则>
 ` : '- 开头是“# 简略回答”（三句以内），接着“# 详细回答”，最后“## 参考”。\n'}
-${o.maps?.length ? `目录文档（卡片要挂到其中一个下面，选主题最贴切的；都不合适就写“无”）：
+${o.known?.length ? `下面这些术语已经有自己的卡片。正文里第一次用到时写成给出的链接，不要再解释它，也不要加括号说明；这一条优先于写作规则。其他术语仍按写作规则处理。
+${o.known.map((k) => `- ${k.term}：[[${k.card}|${k.term}]]`).join('\n')}
+
+` : ''}${o.maps?.length ? `目录文档（卡片要挂到其中一个下面，选主题最贴切的；都不合适就写“无”）：
 <目录>
 ${o.maps.map((m) => `${m.path}：${m.purpose}`).join('\n')}
 </目录>
@@ -290,7 +293,7 @@ export class Service {
     const c = inbox.keep(id), vault = this.#vault(), { config, today, g } = this.#open(), list = folders(vault, config)
     const known = maps(vault, config)
     const guide = config.guide && fs.readFileSync(insideVault(vault, config.guide).abs, 'utf8')
-    const blocks: Block[] = [{ type: 'text', text: draftPrompt(c, { guide, folders: list, maps: known, last: draft?.text, wish: text }) }]
+    const blocks: Block[] = [{ type: 'text', text: draftPrompt(c, { guide, known: this.#side().side.filter((n) => n.owner.id === id && n.path).map((n) => ({ term: n.term, card: path.posix.basename(n.path!, '.md') })), folders: list, maps: known, last: draft?.text, wish: text }) }]
     if (c.image) blocks.push({ type: 'image', mimeType: 'image/png', data: fs.readFileSync(c.image).toString('base64') })
     const agent = this.#agent('write')
     await agent.renew()

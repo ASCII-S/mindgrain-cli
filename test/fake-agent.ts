@@ -18,6 +18,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   send({ id: 'perm', method: 'session/request_permission', params: { options: [{ optionId: 'y', kind: 'allow_once' }, { optionId: 'n', kind: 'reject_once' }] } })
   if (params.prompt[1]) log(`image ${params.prompt[1].mimeType}`)
   if (text.includes('在电脑上看到')) log(`context ${/<网页里选中位置前后的内容>\n(.*)/.exec(text)?.[1] ?? '无'}`)
+  if (text.includes('已经有自己的卡片')) log(`已有 ${[...text.matchAll(/^- .+?：(\[\[.+\]\])$/gm)].map((m) => m[1]).join(' ')}`)
   if (text.includes('整理成知识库里的一张卡片') && text.includes('独立的知识点')) log('独立写')
   if (text.includes('只输出编号')) { log(`pick ${text.includes('<题目>') ? '清单' : '追问'}`); say(text.includes('挑不出') ? '无' : `${/^(\d+) 乙是什么$/m.exec(text)?.[1] ?? 3} 99`) }
   else if (text.includes('现在回答用户的问题')) {
