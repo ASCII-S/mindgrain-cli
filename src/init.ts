@@ -1,10 +1,8 @@
 import fs from 'node:fs'
 import { DEFAULTS, type CardRule, type Config } from './config.ts'
-import { headings, parseDoc, type Meta } from './markdown.ts'
+import { ANSWER, headings, parseDoc, type Meta } from './markdown.ts'
 import { listMarkdown } from './scan.ts'
 
-// 只用来猜哪些文档是卡片
-const ANSWER = ['简略回答', '简要回答', '简答', '答案', '回答', 'Answer', 'Short answer', 'TL;DR']
 const NOT_NOTES = /draft|template|archive|草稿|模板|归档/i
 const INDEX = ['map', 'moc', 'index']
 

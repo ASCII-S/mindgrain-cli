@@ -8,6 +8,7 @@ import { CONFIG_PATH, parseConfig } from './config.ts'
 import { insideVault } from './files.ts'
 import * as inbox from './inbox.ts'
 import { applyEdits, checkAttach, finishCard, folders, maps, planDelete, planRename, safeName, type Change, type MapInfo, type Plan } from './notes.ts'
+import { shortAnswer } from './markdown.ts'
 import { recall, type Found } from './recall.ts'
 import { withPrereqs } from './prereq.ts'
 import type { Grade } from './review.ts'
@@ -47,9 +48,12 @@ ${material(item, doc)}
 ${answer}
 </用户的回答>`
 
-export const explainPrompt = (item: Item, doc: string) => `${COMMON}
+const SHOWN = (brief: string) => `用户答不上来这个问题，已经看过下面这段现成的答案。\n<看过的答案>\n${brief}\n</看过的答案>`
 
-用户答不上来这个问题。先用一两句话说出核心答案，再用几句话讲清为什么，尽量举一个具体例子。十行以内。
+/** brief 是已经直接给用户看过的答案。 */
+export const explainPrompt = (item: Item, doc: string, brief?: string) => `${COMMON}
+
+${brief ? `${SHOWN(brief)}\n不要复述它，用几句话讲清为什么，` : '用户答不上来这个问题。先用一两句话说出核心答案，再用几句话讲清为什么，'}尽量举一个具体例子。十行以内。
 
 ${material(item, doc)}`
 
@@ -212,6 +216,8 @@ export class Service {
   #app: AppConfig = loadApp()
   #agents = new Map<Role, Agent>()
   #used = 0
+  /** 复习用的会话已经读过哪一题的笔记；看现成答案时不交给 agent，追问时再补 */
+  #told: string | undefined
   /** 提问用的会话正在聊哪一条收集；'?' 表示上次没答完，会话不能再用 */
   #asking: string | undefined
   /** 这个会话里给过的题目清单对应哪些笔记 */
@@ -219,7 +225,7 @@ export class Service {
   /** 最近一次写入来自哪条收集 */
   #written: { path: string; id?: string; side: side.Note[] } | undefined
 
-  close() { for (const a of this.#agents.values()) a.close(); this.#agents.clear(); this.#asking = undefined }
+  close() { for (const a of this.#agents.values()) a.close(); this.#agents.clear(); this.#asking = this.#told = undefined }
   stop(role: Role) { return this.#agents.get(role)?.stop() }
 
   #make(id: string, model?: string) {
@@ -251,8 +257,14 @@ export class Service {
   }
   /** 提前备好会话。失败先不报，真正提问时会再试并报错。 */
   #warm() {
-    if (this.#used >= PER_SESSION) { this.#used = 0; this.#agent('review').renew().catch(() => {}) }
+    if (this.#used >= PER_SESSION) { this.#used = 0; this.#told = undefined; this.#agent('review').renew().catch(() => {}) }
     else this.#agent('review').warm().catch(() => {})
+  }
+  /** 把一题的笔记交给复习用的会话。 */
+  async #tell(id: string, prompt: string, onText: (t: string) => void) {
+    this.#used++
+    this.#told = id
+    try { return await this.#agent('review').prompt(prompt, onText) } catch (e) { this.#told = undefined; throw e }
   }
   #record(id: string, grade: Grade) {
     const { next: _, ...r } = this.#run(REVIEW, 'record', [id, grade])
@@ -334,7 +346,6 @@ export class Service {
     answer: async ({ id, text = '' }, emit) => {
       if (!text.trim()) throw new Error('回答是空的')
       const { item, doc } = this.#material(id)
-      this.#used++
       let head: string | null = ''
       let recorded: object | undefined
       const settle = (line: string) => {
@@ -344,7 +355,7 @@ export class Service {
         emit({ event: 'graded', ...recorded })
       }
       let failed: unknown
-      const all = await this.#agent('review').prompt(gradePrompt(item, doc, text), (t) => {
+      const all = await this.#tell(item.id, gradePrompt(item, doc, text), (t) => {
         if (failed) return
         if (head === null) return emit({ event: 'delta', text: t })
         head += t
@@ -359,22 +370,28 @@ export class Service {
       if (head !== null) settle(all.trim())
       return recorded
     },
-    /** 答不上来：不用等模型，先记下，再讲解。 */
-    explain: async ({ id }, emit) => {
-      const { item, doc } = this.#material(id)
-      this.#used++
-      const recorded = this.#record(item.id, 'wrong')
-      emit({ event: 'graded', ...recorded })
-      await this.#agent('review').prompt(explainPrompt(item, doc), (t) => emit({ event: 'delta', text: t }))
+    /** 答不上来：先记下，笔记里有现成的答案就直接给，不经过 agent；没有才讲解。more 表示看过答案还想听讲解。 */
+    explain: async ({ id, more }, emit) => {
+      const { item, doc } = this.#material(id), brief = item.answer ?? shortAnswer(doc)
+      const say = (text: string) => emit({ event: 'delta', text })
+      const recorded = more ? {} : this.#record(item.id, 'wrong')
+      if (!more) emit({ event: 'graded', ...recorded, brief: !!brief })
+      if (brief && !more) say(brief)
+      else await this.#tell(item.id, explainPrompt(item, doc, brief), say)
       return recorded
     },
     /** retell：刚才答错了，这句话可能是在用自己的话再说一遍。只反馈，不改评判。 */
-    ask: async ({ text = '', retell }, emit) => {
+    ask: async ({ id, text = '', retell }, emit) => {
       if (!text.trim()) throw new Error('问题是空的')
       const how = retell
         ? '用户刚才答错了，下面这句可能是用自己的话再说一遍，也可能是追问。是复述就先说“说通了”或“还差一点”，再指出最关键的一处遗漏或错误，三行以内；是追问就直接回答'
         : '用户追问'
-      await this.#agent('review').prompt(`${how}（笔记里没有的内容，要说明是笔记以外的；十行以内）：\n${text}`, (t) => emit({ event: 'delta', text: t }))
+      const prompt = `${how}（笔记里没有的内容，要说明是笔记以外的；十行以内）：\n${text}`, say = (t: string) => emit({ event: 'delta', text: t })
+      if (!id || this.#told === id) await this.#agent('review').prompt(prompt, say)
+      else {
+        const { item, doc } = this.#material(id), brief = item.answer ?? shortAnswer(doc)
+        await this.#tell(id, `${COMMON}\n\n${material(item, doc)}\n\n${brief ? `${SHOWN(brief)}\n\n` : ''}${prompt}`, say)
+      }
       return {}
     },
     /** 自己评，或在 agent 不可用时手动评。 */

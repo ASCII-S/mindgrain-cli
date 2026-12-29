@@ -58,6 +58,19 @@ export function headings(body: string): Heading[] {
   return found
 }
 
+/** 常见的答案小节名 */
+export const ANSWER = ['简略回答', '简要回答', '简答', '答案', '回答', 'Answer', 'Short answer', 'TL;DR']
+const OPENING = new Set([...ANSWER, '结论', '摘要', 'Conclusion', 'Summary'])
+
+/** 笔记开头那一节现成的答案；开头不是答案，或长得不像简答，就返回 undefined。 */
+export function shortAnswer(text: string): string | undefined {
+  const { body } = parseDoc(text), hs = headings(body), first = hs[0]
+  if (!first || !OPENING.has(first.title) || body.slice(0, first.start).trim()) return
+  const answer = body.slice(first.end, hs.slice(1).find((h) => h.level <= first.level)?.start).trim()
+    .replace(/!?\[\[([^\]|#^\n]+)[^\]|\n]*(?:\|([^\]\n]*))?\]\]/g, (_, name: string, alias?: string) => alias ?? name.trim())
+  return answer && answer.length <= 1500 ? answer : undefined
+}
+
 /** 写入若干元数据字段，值为 undefined 时删除；其他元数据和正文保持原样。 */
 export function withMeta(text: string, set: Meta): string {
   const doc = parseDoc(text)

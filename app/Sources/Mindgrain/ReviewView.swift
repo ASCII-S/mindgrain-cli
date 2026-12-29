@@ -68,6 +68,7 @@ struct ReviewView: View {
                 VStack(alignment: .leading, spacing: 10) {
                     if !review.answer.isEmpty { RichText(text: review.answer, style: .muted) }
                     RichText(text: review.feedback)
+                    if review.brief && !review.talking { Button("让 AI 讲讲", action: review.explain).buttonStyle(.link) }
                     if review.talking {
                         HStack { ProgressView().controlSize(.small); Button("停止") { review.core.stop("review") }.buttonStyle(.link) }
                     }

@@ -43,6 +43,8 @@ final class Review: ObservableObject {
     @Published var canLeave = false
     /// 答错后有没有再说一遍或追问过。
     @Published var followedUp = false
+    /// 现在看到的是笔记里现成的答案，还没让 AI 讲
+    @Published var brief = false
     @Published var error: String?
     @Published var notice: String?
     @Published var summary: JSON = [:]
@@ -82,7 +84,7 @@ final class Review: ObservableObject {
         stage = .loading
         (answer, followUp, feedback, due) = ("", "", "", "")
         (grade, error, notice) = (nil, nil, nil)
-        (canLeave, followedUp) = (false, false)
+        (canLeave, followedUp, brief) = (false, false, false)
         do {
             vault = try await core.call("state")["vault"] as? String ?? ""
         } catch {
@@ -106,7 +108,7 @@ final class Review: ObservableObject {
 
     private func receive(_ e: JSON) {
         switch e["event"] as? String {
-        case "graded": show(e)
+        case "graded": show(e); brief = e["brief"] as? Bool ?? false
         case "delta": feedback += e["text"] as? String ?? ""
         default: break
         }
@@ -147,12 +149,20 @@ final class Review: ObservableObject {
         talk("explain", ["id": q.id])
     }
 
+    /// 看过现成的答案，还想听讲解。
+    func explain() {
+        guard let q = question, brief, !talking else { return }
+        brief = false
+        feedback += "\n\n**AI 讲解**\n\n"
+        talk("explain", ["id": q.id, "more": true])
+    }
+
     func ask() {
         let text = followUp.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, !talking else { return }
-        followUp = ""
+        guard let q = question, !text.isEmpty, !talking else { return }
+        (followUp, brief) = ("", false)
         feedback += (feedback.isEmpty ? "" : "\n\n") + "**我：\(text)**\n\n"
-        talk("ask", ["text": text, "retell": grade == .wrong && !followedUp])
+        talk("ask", ["id": q.id, "text": text, "retell": grade == .wrong && !followedUp])
         followedUp = true
     }
 

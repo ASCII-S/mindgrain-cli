@@ -16,6 +16,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   const text: string = params.prompt[0].text
   if (text.includes('崩溃')) process.exit(3)
   send({ id: 'perm', method: 'session/request_permission', params: { options: [{ optionId: 'y', kind: 'allow_once' }, { optionId: 'n', kind: 'reject_once' }] } })
+  if (text.includes('在帮用户复习') && text.includes('<笔记>')) log('读笔记')
   if (params.prompt[1]) log(`image ${params.prompt[1].mimeType}`)
   if (text.includes('在电脑上看到')) log(`context ${/<网页里选中位置前后的内容>\n(.*)/.exec(text)?.[1] ?? '无'}`)
   if (text.includes('已经有自己的卡片')) log(`已有 ${[...text.matchAll(/^- .+?：(\[\[.+\]\])$/gm)].map((m) => m[1]).join(' ')}`)

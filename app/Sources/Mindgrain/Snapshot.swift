@@ -384,6 +384,11 @@ enum Snapshot {
             r.giveUp()
             await wait { r.canLeave }
             await save("2-复习")
+            if r.brief {
+                r.explain()
+                await wait { r.canLeave }
+                await save("2b-AI讲解")
+            }
             d.edit.open(r.question?.path)
             d.edit.wish = "在简略回答末尾补一句：调用可能超时"
             d.edit.preview()

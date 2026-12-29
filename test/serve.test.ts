@@ -66,6 +66,27 @@ test('常驻服务：答不上来先记下再讲解；追问可以打断；新�
   assert.deepEqual((await s.call('save_questions')).result.saved, ['丁是什么'])
 })
 
+test('答不上来：有现成的答案就直接给，不经过 agent；要听讲解或追问时才交给它，而且只交一次', async (t) => {
+  const s = start(t, ['/没有这个程序'])
+  for (const q of ['甲是什么', '乙是什么', '丙是什么']) fs.writeFileSync(path.join(s.vault, `${q}.md`), `---\ndoc: card\n---\n# 结论\n\n${q}：见 [[丁#节|丁]] 和 [[戊]]\n\n## 要点\n一\n\n# 详细回答\n很长\n`)
+  const q = (await s.call('next')).result
+  assert.equal((await s.call('explain', { id: q.id })).result.recorded, 'wrong', 'agent 启动不了也能看答案')
+  assert.equal(s.events[0].brief, true)
+  assert.equal(s.events[1].text, `${q.question}：见 丁 和 戊\n\n## 要点\n一`)
+
+  const w = start(t)
+  for (const n of ['甲是什么', '乙是什么', '丙是什么']) fs.writeFileSync(path.join(w.vault, `${n}.md`), `---\ndoc: card\n---\n# 简略回答\n${n}的答案\n`)
+  const p = (await w.call('next')).result
+  await w.call('explain', { id: p.id })
+  assert.doesNotMatch(w.log(), /读笔记/)
+  await w.call('ask', { id: p.id, text: '就是它', retell: true })
+  await w.call('ask', { id: p.id, text: '还是它', retell: true })
+  assert.equal(w.log().match(/读笔记/g)!.length, 1)
+  await w.call('explain', { id: p.id, more: true })
+  assert.equal(w.events.at(-1).text, '讲解')
+  assert.equal((await w.call('today')).result.count, 1, '讲解不再记一次')
+})
+
 test('常驻服务：agent 评不出、退出或启动不了时不记录，可以自己评，之后能恢复', async (t) => {
   const s = start(t)
   const q = (await s.call('next')).result
