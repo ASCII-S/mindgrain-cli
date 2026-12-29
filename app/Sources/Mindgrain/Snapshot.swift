@@ -64,13 +64,16 @@ enum Snapshot {
             func at(_ name: String, _ dx: CGFloat, _ dy: CGFloat, _ w: NSWindow) async {
                 d.fly.pointer = { NSPoint(x: f.midX + dx, y: f.maxY - dy) }
                 d.fly.update()
-                await save(name, w, after: 350)
+                await save(name, w, after: w === d.bar ? 40 : 350)
                 print("\(name)：光在 \(d.fly.spot.map { "\($0)" } ?? "无")，箭头可见 \(shown?() ?? -1)")
             }
             d.fly.pointer = { NSPoint(x: f.midX, y: f.maxY - 15) }
             d.nav.hover = true
+            try? await Task.sleep(for: .milliseconds(400))
             await at("n1-左翼", -125, 20, d.bar)
-            await at("n2-正中", 20, 15, d.bar)
+            await at("n2a-刚进去", 20, 32, d.bar)
+            await at("n2b-钻进去", 20, 12, d.bar)
+            await at("n2c-从侧面进", -100, 18, d.bar)
             await at("n3-移开", 0, 200, d.bar)
             d.nav.hover = false
             d.nav.pinned = true

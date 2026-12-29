@@ -6,6 +6,8 @@ import SwiftUI
 final class Firefly: ObservableObject {
     /// 光的位置：离刘海正中的横向距离、离屏幕顶边的距离；nil 表示不显示
     @Published private(set) var spot: CGPoint?
+    /// 钻进实体刘海有多深，0 到 1
+    private(set) var depth: CGFloat = 0
     /// 会挡住箭头的区域，和其中实体刘海的大小；都用屏幕坐标
     var zone: () -> (area: NSRect, notch: CGSize)? = { nil }
     var pointer: () -> NSPoint = { NSEvent.mouseLocation }
@@ -24,9 +26,9 @@ final class Firefly: ObservableObject {
     func update() {
         let p = pointer()
         guard Self.allowed, let z = zone(), z.area.contains(p) || z.area.insetBy(dx: 0, dy: -1).contains(p) else { return stop() }
-        var s = CGPoint(x: p.x - z.area.midX, y: z.area.maxY - p.y)
-        // 实体刘海里没有像素，光改走它的下沿
-        if abs(s.x) < z.notch.width / 2 + 4 { s.y = max(s.y, z.notch.height + 4) }
+        let s = CGPoint(x: p.x - z.area.midX, y: z.area.maxY - p.y)
+        // 实体刘海里没有像素，光点进去自然就看不见了；越深光晕越大，从边缘透出来
+        depth = min(1, max(0, min(z.notch.width / 2 - abs(s.x), z.notch.height - s.y)) / 24)
         if s != spot { spot = s }
         guard watch == nil else { return }
         NSCursor.hide()
@@ -52,14 +54,18 @@ struct FireflyView: View {
     var body: some View {
         GeometryReader { g in
             if on, let s = fly.spot {
-                ZStack {
-                    Circle().fill(RadialGradient(colors: [Self.tint.opacity(0.55), Self.tint.opacity(0.16), .clear], center: .center, startRadius: 0, endRadius: 26)).frame(width: 52, height: 52)
-                        .phaseAnimator([0.7, 1.0]) { v, k in v.opacity(k).scaleEffect(k) } animation: { _ in .easeInOut(duration: 0.9) }
-                    Circle().fill(Self.tint).frame(width: 5, height: 5).blur(radius: 1.2)
+                let r = 26 + 30 * fly.depth
+                // 呼吸只按时间算亮度。不能用动画，否则位置也会被拖慢，不跟手
+                TimelineView(.animation(minimumInterval: 1 / 30)) { t in
+                    let breath = 0.9 + 0.1 * sin(t.date.timeIntervalSinceReferenceDate * 3.5)
+                    ZStack {
+                        Circle().fill(RadialGradient(colors: [Self.tint.opacity(0.55), Self.tint.opacity(0.16 + 0.16 * fly.depth), .clear], center: .center, startRadius: 0, endRadius: r))
+                            .frame(width: r * 2, height: r * 2).opacity(breath)
+                        Circle().fill(Self.tint).frame(width: 5, height: 5).blur(radius: 1.2)
+                    }
                 }
                 .position(x: g.size.width / 2 + s.x, y: s.y)
-                .animation(.interactiveSpring(response: 0.16, dampingFraction: 0.8), value: s)
-                .transition(.opacity.animation(.easeOut(duration: 0.15)))
+                .transaction { $0.animation = nil }
             }
         }
         .allowsHitTesting(false)
