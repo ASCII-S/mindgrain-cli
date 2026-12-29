@@ -50,8 +50,12 @@ test('map 树：小标题分组、阅读顺序里重复出现、分支太多、�
   const tree = readTree(v, CONFIG), a = findMap(tree, 'A'), b = findMap(tree, 'B')
   assert.deepEqual(a.branches.map((x) => [x.label, x.children]), [['上篇', ['A/卡1.md']], ['下篇', ['A/卡2.md', 'A/深/深.md']]])
   assert.match(signals(b).join(), /8 个分支/)
+  assert.deepEqual(a.children, ['A/卡1.md', 'A/卡2.md', 'A/深/深.md'], '顺序照大纲')
   assert.deepEqual(shared([...under(tree, a), ...under(tree, b)]).map((s) => s.path).sort(), ['A/卡1.md', 'A/卡2.md', 'A/深/深.md'])
-  assert.throws(() => findMap(tree), /多个顶层/)
+  // 没有总目录时按顶层文件夹列
+  const top = findMap(tree)
+  assert.deepEqual([top.path, top.branches.map((x) => [x.label, x.children]), top.cards], ['', [['A', ['A/A.md']], ['B', ['B/B.md']]], 8])
+  assert.deepEqual(trail(tree, a).length, 2)
 })
 
 test('只写了后半截路径的链接也认得，改名时一起更新', (t) => {

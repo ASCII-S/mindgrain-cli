@@ -9,6 +9,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private(set) lazy var edit = Edit(core)
     private(set) lazy var settings = Settings(core)
     private(set) lazy var notes = Notes(core)
+    private(set) lazy var maps = Maps(core)
     /// 底层的刘海条，和叠在上面、只在展开时出现的面板
     private(set) var bar: NotchPanel!
     private(set) var panel: NotchPanel!
@@ -91,7 +92,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldHandleReopen(_ a: NSApplication, hasVisibleWindows: Bool) -> Bool { show(nav.target); return false }
 
     private func view(base: Bool) -> RootView {
-        RootView(base: base, fly: fly, nav: nav, edit: edit, review: review, capture: capture, side: capture.side, notes: notes) { [weak self] in
+        RootView(base: base, fly: fly, nav: nav, edit: edit, review: review, capture: capture, side: capture.side, notes: notes, maps: maps) { [weak self] in
             guard let self else { return }
             switch $0 {
             case .collapse: collapse()

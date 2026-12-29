@@ -20,6 +20,7 @@ enum Snapshot {
         if parts.isEmpty || parts.contains("notch") { await notch() }
         if parts.isEmpty || parts.contains("wait") { await waiting() }
         if parts.contains("calm") { await calming() }
+        if parts.isEmpty || parts.contains("map") { await mapping() }
         if let i = parts.firstIndex(of: "page"), parts.count > 1, let pid = Int32(parts[i + 1]) { await page(pid) }
         if parts.isEmpty || parts.contains("side") { await sideways() }
         if parts.isEmpty || parts.contains("keys") { await hotkeys() }
@@ -61,6 +62,26 @@ enum Snapshot {
             }
             await save("2c-选中")
             if board.changeCount != count { board.clearContents(); board.writeObjects(old) }
+        }
+        /// map 树：顶层、拥挤的一层、小标题分组的一层、全貌。
+        func mapping() async {
+            d.nav.pinned = true
+            d.show(.notes)
+            await wait { d.maps.here != nil }
+            await save("m1-顶层")
+            for (i, name) in ["PyTorch", "PyTorch 分布式与并行", "SiPUArchitecture", "Scale-Out Fabric"].enumerated() {
+                guard let n = d.maps.all.values.first(where: { $0.name == name }) else { print("没有 \(name)"); continue }
+                d.maps.go(n.path)
+                await save("m\(i + 2)-\(name)")
+                if i == 0, let b = n.branches.first { d.maps.toggle(b); await save("m2b-展开一支") }
+            }
+            d.maps.go(d.maps.top); d.maps.whole = true
+            await save("m6-全貌")
+            d.maps.whole = false
+            d.notes.text = "inode"
+            await wait { d.notes.searched }
+            await save("m7-搜索时")
+            d.notes.text = ""
         }
         /// 假装鼠标在这些位置，看光画在哪、箭头藏没藏；不动真的鼠标。
         func notch() async {

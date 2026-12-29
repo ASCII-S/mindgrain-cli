@@ -23,7 +23,7 @@ export type Node = {
   /** 独立的 Git 仓库（子模块） */
   repo?: true
 }
-export type Tree = { root: string[]; maps: Map<string, Node> }
+export type Tree = { top: string; maps: Map<string, Node> }
 
 const MAX = 7
 const dir = (p: string) => { const d = path.posix.dirname(p); return d === '.' ? '' : d }
@@ -82,7 +82,10 @@ export function readTree(vault: string, config: Config): Tree {
     const d = docs.get(p)!, children = kids.get(p) ?? []
     let cards = 0
     for (const c of children) cards += docs.get(c)!.isMap ? build(c) : 1
-    if (d.isMap) maps.set(p, { path: p, name: title(p), ...(parentOf(p) && { parent: parentOf(p)! }), ...read(d.body, p, new Set(children)), children, cards, ...(dir(p) && mapOf.get(dir(p)) === p && fs.existsSync(path.join(vault, dir(p), '.git')) && { repo: true as const }) })
+    if (!d.isMap) return cards
+    const r = read(d.body, p, new Set(children))
+    // 顺序照大纲，不按文件名
+    maps.set(p, { path: p, name: title(p), ...(parentOf(p) && { parent: parentOf(p)! }), ...r, children: [...r.branches.flatMap((b) => b.children), ...r.unlinked], cards, ...(dir(p) && mapOf.get(dir(p)) === p && fs.existsSync(path.join(vault, dir(p), '.git')) && { repo: true as const }) })
     return cards
   }
   const read = (body: string, self: string, own: Set<string>) => {
@@ -120,23 +123,29 @@ export function readTree(vault: string, config: Config): Tree {
     return { purpose, rule: first('大纲'), branches: branches.filter((b) => b.children.length || b.refs.length), unlinked: [...own].filter((c) => !at.has(c)) }
   }
   for (const p of root) if (docs.get(p)!.isMap) build(p)
-  return { root, maps }
+  const tops = root.filter((p) => maps.has(p))
+  if (tops.length === 1 && root.length === 1) return { top: tops[0]!, maps }
+  // 没有总目录的库，按顶层文件夹列出来，一样能看
+  const groups = Object.entries(Object.groupBy(root, (p) => (p.includes('/') ? p.split('/')[0]! : '根目录')))
+  maps.set('', {
+    path: '', name: path.basename(vault), purpose: '', rule: '这个库没有总目录，按顶层文件夹列出。', unlinked: [], children: root,
+    branches: groups.map(([label, children]) => ({ label, claim: maps.get(children!.length === 1 ? children![0]! : '')?.purpose ?? '', children: children!, refs: [] })),
+    cards: root.reduce((n, p) => n + (maps.get(p)?.cards ?? 1), 0),
+  })
+  for (const p of tops) maps.get(p)!.parent = ''
+  return { top: '', maps }
 }
 
 /** 用户只说名字也能找到；重名时要写路径。 */
 export function findMap(t: Tree, input?: string): Node {
-  if (!input) {
-    const top = t.root.filter((p) => t.maps.has(p))
-    if (top.length === 1) return t.maps.get(top[0]!)!
-    throw new Error(top.length ? `有多个顶层 map，请写明一个：\n${top.join('\n')}` : '没有找到 map；配置里的 skip 要写明 map 的元数据，例如 [{doc: map}]')
-  }
+  if (!input) return t.maps.get(t.top)!
   const want = input.normalize('NFC').replace(/\/+$/, '').toLowerCase(), all = [...t.maps.values()]
   const hit = all.filter((n) => [n.path, dir(n.path)].some((p) => p.toLowerCase() === want))
   const found = hit.length ? hit : all.filter((n) => n.name.toLowerCase() === want)
   if (found.length === 1) return found[0]!
   throw new Error(found.length ? `有多个同名 map，请写完整路径：\n${found.map((n) => n.path).join('\n')}` : `没有这个 map：${input}`)
 }
-export const trail = (t: Tree, n: Node): string[] => (n.parent ? [...trail(t, t.maps.get(n.parent)!), n.name] : [n.name])
+export const trail = (t: Tree, n: Node): string[] => (n.parent !== undefined ? [...trail(t, t.maps.get(n.parent)!), n.name] : [n.name])
 
 /** 只报数得出来的情况，提醒去看；要不要改由人判断。 */
 export function signals(n: Node): string[] {

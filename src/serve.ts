@@ -15,6 +15,7 @@ import type { Grade } from './review.ts'
 import { inScope, listMarkdown, type Item } from './scan.ts'
 import { search } from './search.ts'
 import * as side from './side.ts'
+import { readTree, signals } from './tree.ts'
 
 const MAX_DOC = 40_000
 /** 一个会话最多评几题，免得越聊越长、越来越慢 */
@@ -285,7 +286,7 @@ export class Service {
   static role = (method: string): Role => (/^(capture_ask|capture_context|vault_ask|suggest_titles)$/.test(method) ? 'ask' : /^(draft|draft_ahead|edit|attach)$/.test(method) ? 'write' : 'review')
 
   /** 不用 agent、马上能做完的，不排队；边听回答边记前置时不能等。 */
-  static instant = (method: string) => method.startsWith('side_')
+  static instant = (method: string) => method.startsWith('side_') || method === 'map_tree'
 
   /** 旁路和待整理一起给界面；指向的文档已经不在的不显示。 */
   #side(notes = side.list()) {
@@ -505,6 +506,11 @@ export class Service {
     folders: () => {
       const vault = this.#vault(), { config } = this.#open()
       return { folders: folders(vault, config), maps: maps(vault, config).map((m) => m.path) }
+    },
+    /** 整棵 map 树一次给界面，之后逐层看都不用再等。 */
+    map_tree: () => {
+      const { top, maps } = readTree(this.#vault(), parseConfig(this.#text()))
+      return { top, maps: [...maps.values()].map((n) => ({ ...n, signals: signals(n) })) }
     },
     search: ({ text = '' }) => ({ hits: text.trim() ? search(this.#vault(), text.split(/\s+/), 20) : [] }),
     /** 把一条收集起草成卡片。带 draft 和 text 时，是按要求改上一稿。 */

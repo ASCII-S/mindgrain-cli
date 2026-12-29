@@ -369,6 +369,7 @@ struct EditView: View {
 
 struct NotesView: View {
     @ObservedObject var notes: Notes
+    let maps: Maps
     let open: (String) -> Void
     let manage: (String, Edit.Mode) -> Void
     let ask: (String) -> Void
@@ -382,6 +383,7 @@ struct NotesView: View {
                 Button("问 AI") { ask(notes.text) }.disabled(notes.text.isEmpty).help("让 AI 从笔记里找答案")
             }
             if let e = notes.error { Text(e).font(.callout).foregroundStyle(.red) }
+            if notes.text.isEmpty { MapView(maps: maps, open: open, manage: manage) } else {
             if notes.hits.isEmpty && notes.searched { Text("没有找到").foregroundStyle(.secondary) }
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 10) {
@@ -404,6 +406,7 @@ struct NotesView: View {
                         }
                     }
                 }
+            }
             }
         }
         .padding(20)
