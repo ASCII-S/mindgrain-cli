@@ -4,6 +4,8 @@ import path from 'node:path'
 import { home } from './app.ts'
 import { writeAtomic } from './files.ts'
 
+export type Extra = { id: string; text?: string; image?: string; source?: { app?: string; title?: string; url?: string } }
+
 /** 随手收下的内容，放在本机，用户确认后才写进知识库。 */
 export type Captured = {
   id: string
@@ -14,6 +16,8 @@ export type Captured = {
   source?: { app?: string; title?: string; url?: string }
   /** 选中位置前后的正文；off 表示用户不让带上 */
   context?: { text: string; off?: boolean }
+  /** 用户手动加进来一起看的文字和图片 */
+  extras?: Extra[]
   /** 旁路记下的前置知识：text 是这个知识点，这里是在哪里、哪句话里遇到的 */
   concept?: { from: string; quote: string }
   /** 后台提前起草好的一稿，等用户确认；talk 是起草时聊了几句，之后又聊过就作废 */
@@ -55,6 +59,23 @@ export function add(input: { text?: string; image?: string; source?: Captured['s
   return save(c)
 }
 
+const MAX_EXTRAS = 12
+/** 给一条提问加一份材料。提前备好的草稿没看过它，作废。 */
+export function attach(id: string, input: Omit<Extra, 'id'>): Captured {
+  const { ahead, ...c } = get(id), text = input.text?.trim(), key = randomBytes(4).toString('hex')
+  if (!text && !input.image) throw new Error('没有可以加入的内容')
+  if (text && c.extras?.some((e) => e.text === text)) throw new Error('这段内容已经加过了')
+  if ((c.extras?.length ?? 0) >= MAX_EXTRAS) throw new Error(`一次提问最多加 ${MAX_EXTRAS} 份材料，请先去掉几份`)
+  const e: Extra = { id: key, ...(text && { text }), ...(input.source && { source: input.source }) }
+  if (input.image) fs.copyFileSync(input.image, e.image = path.join(dir(), `${id}-${key}.png`))
+  return save({ ...c, extras: [...(c.extras ?? []), e] })
+}
+export function detach(id: string, key: string): Captured {
+  const { extras = [], ...c } = get(id), left = extras.filter((e) => e.id !== key)
+  if (left.length < extras.length) fs.rmSync(path.join(dir(), `${id}-${key}.png`), { force: true })
+  return save({ ...c, ...(left.length && { extras: left }) })
+}
+
 /** 问知识库的一次对话。平时查资料很频繁，只留最近一次；要留下的由用户决定。 */
 export function addAsked(text: string): Captured {
   for (const c of list()) if (c.temp) remove(c.id)
@@ -77,10 +98,12 @@ export function list(): Captured[] {
   return fs.readdirSync(dir()).filter((f) => f.endsWith('.json') && !f.startsWith('.')).sort().reverse().map((f) => get(f.slice(0, -5)))
 }
 
+/** 一条收集的全部文件：记录、截图和加进来的图片。 */
+const files = (where: string, id: string) => (fs.existsSync(where) ? fs.readdirSync(where) : []).filter((f) => f === `${id}.json` || f === `${id}.png` || (f.startsWith(`${id}-`) && f.endsWith('.png')))
+
 export function remove(id: string) {
   get(id)
-  fs.rmSync(file(id))
-  fs.rmSync(path.join(dir(), `${id}.png`), { force: true })
+  for (const f of files(dir(), id)) fs.rmSync(path.join(dir(), f), { force: true })
 }
 
 /** 写进知识库后先留着最近一条，撤回时能连同对话一起找回。 */
@@ -89,8 +112,8 @@ export function archive(id: string) {
   get(id)
   fs.rmSync(done(), { recursive: true, force: true })
   fs.mkdirSync(done())
-  for (const f of [`${id}.json`, `${id}.png`]) if (fs.existsSync(path.join(dir(), f))) fs.renameSync(path.join(dir(), f), path.join(done(), f))
+  for (const f of files(dir(), id)) fs.renameSync(path.join(dir(), f), path.join(done(), f))
 }
 export function restore(id: string) {
-  for (const f of [`${id}.json`, `${id}.png`]) if (fs.existsSync(path.join(done(), f))) fs.renameSync(path.join(done(), f), path.join(dir(), f))
+  for (const f of files(done(), id)) fs.renameSync(path.join(done(), f), path.join(dir(), f))
 }

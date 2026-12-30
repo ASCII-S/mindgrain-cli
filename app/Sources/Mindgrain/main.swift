@@ -84,9 +84,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         mainMenu()
         HotKeys.shared.run = { [weak self] in
-            switch $0 { case .review: self?.toggleReview(); case .ask: self?.askSelection(); case .shoot: self?.shoot() }
+            switch $0 { case .review: self?.toggleReview(); case .ask: self?.askSelection(); case .shoot: self?.shoot(); case .add: self?.addSelection(); case .addShot: self?.shoot(adding: true) }
         }
         HotKeys.shared.register()
+        // 在提问页按 ⌘V：剪贴板里是图片或文件就加成材料，普通文字照常粘进输入框
+        NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] e in
+            let taken = MainActor.assumeIsolated { () -> Bool in
+                guard let self, e.modifierFlags.intersection([.command, .shift, .option, .control]) == .command, e.charactersIgnoringModifiers?.lowercased() == "v",
+                      e.window === self.panel, self.nav.expanded, self.nav.tab == .capture, let found = Material.paste(.general) else { return false }
+                Task { await self.capture.attach(found) }
+                return true
+            }
+            return taken ? nil : e
+        }
         // 先取好题并备好 agent，呼出时不用等
         review.appear()
         if let i = CommandLine.arguments.firstIndex(of: "--snapshot"), CommandLine.arguments.count > i + 1 {
@@ -106,6 +116,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             switch $0 {
             case .collapse: collapse()
             case .shoot: shoot()
+            case .addShot: shoot(adding: true)
             case .settings: showSettings()
             case .quit: NSApp.terminate(nil)
             }
@@ -211,7 +222,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    @objc func shoot() {
+    /// 加进正在聊的提问；没有在聊的，就用它新开一次。
+    @objc func addSelection() {
+        guard Selection.allowed else { return }
+        let source = Selection.source()
+        Task {
+            // 在访达里选的是文件，取文件内容而不是文件名
+            let picked = await Selection.picked()
+            show(.capture)
+            if picked.isEmpty { capture.notice = "没有取到选中的内容。可以按 \(HotKeys.shared.label(.addShot)) 截图加入，或者复制后在这里按 ⌘V。" }
+            else { await capture.attach(picked, source: source) }
+        }
+    }
+
+    @objc func shoot() { shoot(adding: false) }
+    func shoot(adding: Bool) {
         guard CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess() else { return }
         let source = Selection.source()
         hovering?.cancel()
@@ -226,7 +251,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             host.track()
             guard let file else { return }
             show(.capture)
-            await capture.add(text: nil, image: file, source: source)
+            if adding { await capture.attach([Material(image: file)], source: source) }
+            else { await capture.add(text: nil, image: file, source: source) }
         }
     }
 

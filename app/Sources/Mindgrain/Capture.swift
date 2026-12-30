@@ -14,6 +14,14 @@ struct Captured: Identifiable {
     /// 选中位置前后的正文，以及带不带上
     let context: String?
     let contextOn: Bool
+    /// 手动加进来一起看的材料
+    struct Extra: Identifiable {
+        static let file = "文件"
+        let id, text, app, title: String, image: String?
+        var from: String { [app, title].filter { !$0.isEmpty }.joined(separator: " · ") }
+        var label: String { app == Self.file ? title : text.isEmpty ? (title.isEmpty ? "图片" : title) : String(text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(24)).replacingOccurrences(of: "\n", with: " ") }
+    }
+    let extras: [Extra]
     /// 旁路记下的前置：在哪里、哪句话里遇到的
     let concept: (from: String, quote: String)?
     init?(_ j: JSON) {
@@ -26,6 +34,10 @@ struct Captured: Identifiable {
         talk = (j["talk"] as? [JSON] ?? []).map { Turn(mine: $0["from"] as? String == "user", text: $0["text"] as? String ?? "", cited: $0["cited"] as? [Int] ?? []) }
         notes = j["notes"] as? [String]
         temp = j["temp"] as? Bool ?? false
+        extras = (j["extras"] as? [JSON] ?? []).map {
+            let s = $0["source"] as? JSON ?? [:]
+            return Extra(id: $0["id"] as? String ?? "", text: $0["text"] as? String ?? "", app: s["app"] as? String ?? "", title: s["title"] as? String ?? "", image: $0["image"] as? String)
+        }
         let page = j["context"] as? JSON
         context = page?["text"] as? String
         concept = (j["concept"] as? JSON).map { ($0["from"] as? String ?? "", $0["quote"] as? String ?? "") }
@@ -194,8 +206,45 @@ final class Capture: ObservableObject {
         } catch { self.error = error.localizedDescription }
     }
 
+    /// 点开看的那份材料
+    @Published var shownExtra: String?
+    /// 加进正在聊的提问；没有在聊的，第一份用来新开一次。source 是选中时所在的窗口。
+    func attach(_ list: [Material], source: Source? = nil) async {
+        var into = saved == nil && current?.id.isEmpty == false ? current?.id : nil
+        // 知识库的第一个问题还在答，这时还没有记录可以加
+        if into == nil && (asked != nil || drafting) { list.compactMap(\.image).forEach { try? FileManager.default.removeItem(atPath: $0) }; notice = "等这个回答完再加"; return }
+        var added = 0, problems: [String] = []
+        for m in list {
+            if let p = m.problem { problems.append(p); continue }
+            let from = m.title.isEmpty ? source ?? Source(app: "剪贴板") : Source(app: Captured.Extra.file, title: m.title)
+            guard let id = into else {
+                await add(text: m.text, image: m.image, source: from)
+                into = current?.id
+                continue
+            }
+            var p: JSON = ["id": id, "source": from.json]
+            if let t = m.text { p["text"] = t }
+            if let i = m.image { p["image"] = i }
+            do {
+                let c = Captured(try await core.call("capture_add", p))
+                if current?.id == id { current = c }
+                added += 1
+            } catch { problems.append(error.localizedDescription) }
+            if let i = m.image { try? FileManager.default.removeItem(atPath: i) }
+        }
+        error = problems.isEmpty ? nil : problems.joined(separator: "\n")
+        if added > 0 { notice = hasDraft ? "已加入，重新起草时会用到" : asked != nil ? "已加入，下一个问题会带上" : nil }
+    }
+    func drop(_ e: Captured.Extra) {
+        guard let id = current?.id else { return }
+        Task {
+            do { let c = Captured(try await core.call("capture_drop", ["id": id, "key": e.id])); if current?.id == id { current = c } } catch { self.error = error.localizedDescription }
+        }
+    }
+
     func open(_ c: Captured?) {
         current = c
+        shownExtra = nil
         (question, wish, error, notice, saved) = ("", "", nil, nil, nil)
         (hasDraft, similar, topic) = (false, [], nil)
         openRounds = []

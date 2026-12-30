@@ -23,6 +23,7 @@ enum Snapshot {
         if parts.isEmpty || parts.contains("map") { await mapping() }
         if parts.contains("topic") { await topics() }
         if parts.contains("chat") { await chatting() }
+        if parts.contains("extra") { await adding() }
         if let i = parts.firstIndex(of: "page"), parts.count > 1, let pid = Int32(parts[i + 1]) { await page(pid) }
         if parts.isEmpty || parts.contains("side") { await sideways() }
         if parts.isEmpty || parts.contains("keys") { await hotkeys() }
@@ -64,6 +65,59 @@ enum Snapshot {
             }
             await save("2c-选中")
             if board.changeCount != count { board.clearContents(); board.writeObjects(old) }
+        }
+        /// 手动加材料：文字、图片、文件，问一次，再加一份接着问。
+        func adding() async {
+            await wait { r.stage != .loading }
+            d.nav.pinned = true
+            d.show(.capture)
+            try? await Task.sleep(for: .seconds(2))
+            print("快捷键 \(HotKeys.Action.allCases.map(HotKeys.shared.label))，失败 \(HotKeys.shared.errors)，展开 \(d.nav.expanded)")
+            await c.attach([Material(text: "fork() 之后父子进程共享物理页，直到有一方写入。")], source: Source(app: "Google Chrome", title: "fork(2)"))
+            await save("e1-第一份")
+            let tmp = FileManager.default.temporaryDirectory, board = NSPasteboard(name: .init("mindgrain-test"))
+            let img = NSImage(size: NSSize(width: 420, height: 120), flipped: false) { b in
+                NSColor.white.setFill(); b.fill()
+                ("暗号：蓝色河马 42" as NSString).draw(at: NSPoint(x: 20, y: 45), withAttributes: [.font: NSFont.systemFont(ofSize: 32), .foregroundColor: NSColor.black]); return true
+            }
+            board.clearContents(); board.writeObjects([img])
+            print("图片 → \(Material.paste(board)?.map { $0.image != nil } ?? [])")
+            await c.attach(Material.paste(board) ?? [])
+            let f = tmp.appending(path: "笔记.txt"), bad = tmp.appending(path: "坏的.bin")
+            try? "缺页异常由内核处理。第二个暗号：红色鲸鱼 7。".write(to: f, atomically: true, encoding: .utf8)
+            try? Data([0, 255, 254, 0, 1]).write(to: bad)
+            board.clearContents(); board.writeObjects([f as NSURL, bad as NSURL])
+            await c.attach(Material.paste(board) ?? [])
+            print("材料 \(c.current?.extras.map(\.label) ?? [])，错误 \(c.error ?? "无")")
+            await save("e2-三份")
+            board.clearContents(); board.setString("普通文字", forType: .string)
+            print("普通文字交给输入框：\(Material.paste(board) == nil)")
+            // 真的按一次 ⌘V；用完把剪贴板还原
+            let general = NSPasteboard.general
+            let old = (general.pasteboardItems ?? []).map { i in let n = NSPasteboardItem(); for t in i.types { if let x = i.data(forType: t) { n.setData(x, forType: t) } }; return n }
+            general.clearContents(); general.writeObjects([img])
+            d.panel.makeKeyAndOrderFront(nil)
+            let had = c.current?.extras.count ?? 0
+            if let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0, windowNumber: d.panel.windowNumber, context: nil, characters: "v", charactersIgnoringModifiers: "v", isARepeat: false, keyCode: 9) { NSApp.postEvent(e, atStart: false) }
+            await wait { (c.current?.extras.count ?? 0) > had }
+            general.clearContents(); if !old.isEmpty { general.writeObjects(old) }
+            print("⌘V 图片：\(had) → \(c.current?.extras.count ?? 0)")
+            if let x = c.current?.extras.last { c.drop(x) }
+            await wait { c.current?.extras.count == had }
+            print("去掉后 \(c.current?.extras.count ?? 0)")
+            c.shownExtra = c.current?.extras.first?.id
+            await save("e3-点开看")
+            c.shownExtra = nil
+            c.question = "材料里的两个暗号分别是什么？只答暗号"; c.ask()
+            for _ in 0..<2 { await wait { c.asked == nil } }
+            print("回答：\(c.current?.talk.last?.text ?? c.error ?? "")")
+            await c.attach([Material(text: "第三个暗号：绿色企鹅 99")], source: Source(app: "备忘录"))
+            c.question = "新加的暗号是什么？只答暗号"; c.ask()
+            for _ in 0..<2 { await wait { c.asked == nil } }
+            print("接着问：\(c.current?.talk.last?.text ?? c.error ?? "")")
+            await save("e4-接着问")
+            [f, bad].forEach { try? FileManager.default.removeItem(at: $0) }
+            board.releaseGlobally()
         }
         /// 接着问几轮：旧的收起，新的从头看。
         func chatting() async {

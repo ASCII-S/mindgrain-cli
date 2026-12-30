@@ -35,8 +35,16 @@ enum Selection {
         return await copied()
     }
 
+    /// 选中的文字，或者在访达里选中的文件。
+    static func picked() async -> [Material] {
+        if NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "com.apple.finder" { return await copied { Material.paste($0) } ?? [] }
+        guard let t = await text(), !t.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return [] }
+        return [Material(text: t)]
+    }
+
     /// 有些应用不提供选中的文字，就模拟一次复制，再把剪贴板恢复原样。
-    private static func copied() async -> String? {
+    private static func copied() async -> String? { await copied { $0.string(forType: .string) } }
+    private static func copied<T>(_ read: (NSPasteboard) -> T?) async -> T? {
         for _ in 0..<20 where !CGEventSource.flagsState(.combinedSessionState).intersection([.maskControl, .maskAlternate, .maskShift, .maskCommand]).isEmpty {
             try? await Task.sleep(for: .milliseconds(30))
         }
@@ -54,10 +62,10 @@ enum Selection {
         }
         for _ in 0..<20 where board.changeCount == before { try? await Task.sleep(for: .milliseconds(25)) }
         guard board.changeCount != before else { return nil }
-        let text = board.string(forType: .string)
+        let got = read(board)
         board.clearContents()
         if !saved.isEmpty { board.writeObjects(saved) }
-        return text
+        return got
     }
 
     private static func value(_ e: AXUIElement, _ name: String) -> AnyObject? {

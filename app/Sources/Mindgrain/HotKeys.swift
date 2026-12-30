@@ -6,8 +6,8 @@ import SwiftUI
 @MainActor
 final class HotKeys: ObservableObject {
     enum Action: String, CaseIterable, Codable {
-        case review, ask, shoot
-        var name: String { switch self { case .review: "复习"; case .ask: "对选中的文字提问"; case .shoot: "框选截图提问" } }
+        case review, ask, shoot, add, addShot
+        var name: String { switch self { case .review: "复习"; case .ask: "对选中的文字提问"; case .shoot: "框选截图提问"; case .add: "把选中的文字加入提问"; case .addShot: "框选截图加入提问" } }
     }
     struct Combo: Codable, Equatable {
         /// key 是按键上显示的字；mods 用 Carbon 的写法
@@ -33,6 +33,7 @@ final class HotKeys: ObservableObject {
     }
     static let defaults: [Action: Combo] = [
         .review: Combo(kVK_ANSI_R, controlKey | optionKey, "R"), .ask: Combo(kVK_ANSI_Q, optionKey, "Q"), .shoot: Combo(kVK_ANSI_S, controlKey | optionKey, "S"),
+        .add: Combo(kVK_ANSI_W, optionKey, "W"), .addShot: Combo(kVK_ANSI_W, controlKey | optionKey, "W"),
     ]
     static let shared = HotKeys()
 

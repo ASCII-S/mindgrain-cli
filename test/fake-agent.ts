@@ -18,6 +18,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   send({ id: 'perm', method: 'session/request_permission', params: { options: [{ optionId: 'y', kind: 'allow_once' }, { optionId: 'n', kind: 'reject_once' }] } })
   if (text.includes('在帮用户复习') && text.includes('<笔记>')) log('读笔记')
   if (params.prompt[1]) log(`image ${params.prompt[1].mimeType}`)
+  if (text.includes('<加入的材料')) log(`材料 ${[...text.matchAll(/<加入的材料 \d+>\n([\s\S]*?)\n<\/加入/g)].map((m) => m[1]!.replace(/\n/g, ' ')).join(' | ')} 图${params.prompt.length - 1}`)
   if (text.includes('在电脑上看到')) log(`context ${/<选中位置前后的内容>\n(.*)/.exec(text)?.[1] ?? '无'}`)
   if (text.includes('已经有自己的卡片')) log(`已有 ${[...text.matchAll(/^- .+?：(\[\[.+\]\])$/gm)].map((m) => m[1]).join(' ')}`)
   if (text.includes('整理成知识库里的一张卡片') && text.includes('独立的知识点')) log('独立写')

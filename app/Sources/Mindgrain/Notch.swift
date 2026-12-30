@@ -181,7 +181,7 @@ struct RootView: View {
     let notes: Notes
     let maps: Maps
     let act: (Action) -> Void
-    enum Action { case collapse, shoot, settings, quit }
+    enum Action { case collapse, shoot, addShot, settings, quit }
 
     private var busy: Bool { review.talking || capture.asked != nil || capture.drafting || edit.busy || !side.drafting.isEmpty }
 
@@ -270,7 +270,7 @@ struct RootView: View {
                 switch nav.tab {
                 case .review: ReviewView(review: review, editNote: { edit.open($0) })
                 case .notes: NotesView(notes: notes, maps: maps, editable: !review.external, open: { review.openNote($0) }, manage: { edit.open($0, $1) }, ask: { nav.tab = .capture; capture.askVault($0) })
-                case .capture: CaptureView(capture: capture, side: capture.side, shoot: { act(.shoot) }, openNote: { review.openNote($0) }, undoWrite: { _ = try await capture.core.call("undo_write") })
+                case .capture: CaptureView(capture: capture, side: capture.side, shoot: { act(.shoot) }, addShot: { act(.addShot) }, openNote: { review.openNote($0) }, undoWrite: { _ = try await capture.core.call("undo_write") })
                 }
             }
         }

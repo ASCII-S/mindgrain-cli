@@ -5,6 +5,7 @@ struct CaptureView: View {
     @ObservedObject var capture: Capture
     @ObservedObject var side: Side
     let shoot: () -> Void
+    let addShot: () -> Void
     let openNote: (String) -> Void
     let undoWrite: () async throws -> Void
     @FocusState private var focused: Bool
@@ -128,6 +129,7 @@ struct CaptureView: View {
         }
         errorLine
         page(c)
+        extras(c)
         SideBar(side: side, owner: c.owner, openNote: openNote, study: capture.study)
         HStack {
             TextField(c.notes != nil ? "接着问" : c.talk.isEmpty ? "想问什么？例如：这是什么意思" : "接着问，或用自己的话说一遍", text: $capture.question)
@@ -162,6 +164,46 @@ struct CaptureView: View {
         }
         .font(.caption).foregroundStyle(.secondary)
         .onChange(of: c.id) { capture.showPage = false }
+    }
+
+    /// 手动加进来的材料：点开看，点叉去掉。
+    @ViewBuilder private func extras(_ c: Captured) -> some View {
+        if let e = c.extras.first(where: { $0.id == capture.shownExtra }) {
+            VStack(alignment: .leading, spacing: 4) {
+                if !e.from.isEmpty { Text(e.from).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
+                if let i = e.image, let img = NSImage(contentsOfFile: i) { Image(nsImage: img).resizable().scaledToFit().frame(maxHeight: 130, alignment: .leading) }
+                else { ScrollView { RichText(text: String(e.text.prefix(5000)), style: .raw) }.frame(height: 110) }
+            }
+        }
+        if !c.id.isEmpty {
+            HStack(spacing: 6) {
+                if c.extras.isEmpty { Text("选中文字按 \(keys.label(.add))，或复制图片、文件后按 ⌘V，可以加进来一起问").lineLimit(1) }
+                else {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) { ForEach(c.extras) { chip($0) } }
+                    }
+                }
+                Spacer(minLength: 0)
+                Button("加截图", action: addShot).buttonStyle(.plain).foregroundStyle(Color(nsColor: .linkColor)).help(keys.label(.addShot))
+            }
+            .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+    private func chip(_ e: Captured.Extra) -> some View {
+        HStack(spacing: 5) {
+            Button { capture.shownExtra = capture.shownExtra == e.id ? nil : e.id } label: {
+                HStack(spacing: 5) {
+                    if let i = e.image, let img = NSImage(contentsOfFile: i) { Image(nsImage: img).resizable().scaledToFill().frame(width: 22, height: 16).clipShape(RoundedRectangle(cornerRadius: 3)) }
+                    else { Image(systemName: "text.quote") }
+                    Text(e.label).lineLimit(1).frame(maxWidth: 150).fixedSize(horizontal: true, vertical: false)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain).help(e.from)
+            Button { capture.drop(e) } label: { Image(systemName: "xmark").font(.system(size: 8, weight: .bold)) }.buttonStyle(.plain).help("去掉").disabled(capture.drafting)
+        }
+        .padding(.horizontal, 7).padding(.vertical, 4)
+        .background(.white.opacity(capture.shownExtra == e.id ? 0.2 : 0.1), in: RoundedRectangle(cornerRadius: 6))
     }
 
     /// 问题放在色块里，和回答分开；fold 是可以收起的旧一轮。

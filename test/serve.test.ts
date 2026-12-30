@@ -253,6 +253,39 @@ test('选词时带上前后的内容；可以去掉，改动后重新开始会�
   assert.deepEqual((await s.call('capture_context', { id: c.id })).result.context, { text: '前文【选中：丁】后文' })
 })
 
+test('手动加材料：文字和图片都能加；接着问只补发新的，去掉后重新开始；删除时图片一起清掉', async (t) => {
+  const s = start(t), shot = path.join(s.vault, 'x.png')
+  fs.writeFileSync(shot, 'png')
+  const seen = () => s.log().split('\n').filter((l) => l.startsWith('材料')), news = () => s.log().match(/^new$/gm)!.length
+  const id = (await s.call('capture_new', { image: shot })).result.id
+  await s.call('capture_add', { id, text: '子', source: { app: '甲应用', title: '窗口' } })
+  await s.call('capture_add', { id, image: shot })
+  assert.match((await s.call('capture_add', { id, text: ' 子 ' })).error, /已经加过/)
+  assert.match((await s.call('capture_add', { id })).error, /没有可以加入/)
+  await s.call('capture_ask', { id, text: '这是什么' })
+  assert.equal(seen().at(-1), '材料 来源：甲应用，窗口 子 | （见附图第 2 张） 图2')
+  const c = (await s.call('capture_add', { id, text: '丑' })).result
+  await s.call('capture_ask', { id, text: '再问' })
+  assert.deepEqual([seen().at(-1), news()], ['材料 丑 图0', 1], '沿用会话，只发新加的')
+  await s.call('capture_ask', { id, text: '再问' })
+  assert.equal(seen().length, 2, '发过的不再重复')
+  const files = () => fs.readdirSync(path.dirname(c.image)).filter((f) => f.startsWith(id))
+  assert.equal(files().length, 3)
+  await s.call('capture_drop', { id, key: c.extras[1].id })
+  assert.equal(files().length, 2)
+  await s.call('capture_ask', { id, text: '再问' })
+  assert.deepEqual([seen().at(-1), news()], ['材料 来源：甲应用，窗口 子 | 丑 图1', 2], '去掉过发出的，重新开始会话')
+  await s.call('draft', { id })
+  assert.equal(seen().at(-1), '材料 来源：甲应用，窗口 子 | 丑 图1', '起草也带上')
+  await s.call('capture_remove', { id })
+  assert.deepEqual(files(), [])
+
+  const v = (await s.call('vault_ask', { text: '光合作用' })).result
+  await s.call('capture_add', { id: v.id, text: '寅' })
+  await s.call('vault_ask', { id: v.id, text: '甲呢' })
+  assert.equal(seen().at(-1), '材料 寅 图0', '问知识库也能加')
+})
+
 test('旁路：回答途中就能记前置；已有的直接关联，没有的独立去学；先写哪张都会连上，撤回能还原', async (t) => {
   const s = start(t)
   const read = (f: string) => fs.readFileSync(path.join(s.vault, f), 'utf8')
