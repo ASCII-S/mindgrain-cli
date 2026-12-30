@@ -12,7 +12,7 @@ export type Captured = {
   /** 截图的完整路径 */
   image?: string
   source?: { app?: string; title?: string; url?: string }
-  /** 网页里选中位置前后的正文；off 表示用户不让带上 */
+  /** 选中位置前后的正文；off 表示用户不让带上 */
   context?: { text: string; off?: boolean }
   /** 旁路记下的前置知识：text 是这个知识点，这里是在哪里、哪句话里遇到的 */
   concept?: { from: string; quote: string }

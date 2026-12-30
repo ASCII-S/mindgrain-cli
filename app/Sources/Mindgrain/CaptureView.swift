@@ -144,7 +144,7 @@ struct CaptureView: View {
         }
     }
 
-    /// 带没带上网页内容，以及带的是什么。
+    /// 带没带上前后文，以及带的是什么。
     @ViewBuilder private func page(_ c: Captured) -> some View {
         Group {
             if let t = c.context {
@@ -153,12 +153,12 @@ struct CaptureView: View {
                 } label: {
                     HStack(spacing: 6) {
                         Image(systemName: c.contextOn ? "doc.text" : "doc")
-                        Text(c.contextOn ? "已带上网页里选中位置前后的内容（\(t.count) 字）" : "接下来不带网页内容")
+                        Text(c.contextOn ? "已带上选中位置前后的内容（\(t.count) 字）" : "接下来不带前后的内容")
                         Button(c.contextOn ? "去掉" : "带上") { capture.toggleContext(c) }.buttonStyle(.plain).foregroundStyle(Color(nsColor: .linkColor)).disabled(capture.asked != nil || capture.drafting)
                     }
                 }
-            } else if capture.readingPage { Text("正在取网页内容…") }
-            else if capture.noPage == c.id { Text("没取到网页内容，只带了标题和网址") }
+            } else if capture.readingPage { Text("正在取前后的内容…") }
+            else if capture.noPage == c.id { Text("没取到前后的内容，只带了选中的文字和窗口标题") }
         }
         .font(.caption).foregroundStyle(.secondary)
         .onChange(of: c.id) { capture.showPage = false }

@@ -22,7 +22,7 @@ enum Selection {
         var s = Source(app: app.localizedName ?? "")
         let root = AXUIElementCreateApplication(app.processIdentifier)
         if let w = element(root, kAXFocusedWindowAttribute) { s.title = value(w, kAXTitleAttribute) as? String ?? "" }
-        s.page = Page.find(focus: element(root, kAXFocusedUIElementAttribute), window: element(root, kAXFocusedWindowAttribute) ?? element(root, kAXMainWindowAttribute))
+        s.page = Page(focus: element(root, kAXFocusedUIElementAttribute), window: element(root, kAXFocusedWindowAttribute) ?? element(root, kAXMainWindowAttribute))
         s.url = s.page?.url ?? ""
         return s
     }

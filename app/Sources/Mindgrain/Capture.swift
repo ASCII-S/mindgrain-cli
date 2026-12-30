@@ -11,7 +11,7 @@ struct Captured: Identifiable {
     let notes: [String]?
     /// 没说要留，下次问知识库时会清掉
     let temp: Bool
-    /// 网页里选中位置前后的正文，以及带不带上
+    /// 选中位置前后的正文，以及带不带上
     let context: String?
     let contextOn: Bool
     /// 旁路记下的前置：在哪里、哪句话里遇到的
@@ -153,7 +153,7 @@ final class Capture: ObservableObject {
     /// 从前置回到它的主人。
     func parent(_ c: Captured) -> Captured? { side.owners(c.id).lazy.compactMap { n in self.items.first { $0.id == n.owner.id } }.first }
 
-    /// 正在取网页内容；提问要等它取完
+    /// 正在取前后的内容；提问要等它取完
     @Published var readingPage = false
     @Published var showPage = false
     /// 这一条试过，但没取到

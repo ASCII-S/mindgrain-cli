@@ -85,7 +85,7 @@ struct SettingsView: View {
             }
             HotKeysSection()
             Section {
-                Toggle("选词提问时带上网页内容", isOn: $settings.page)
+                Toggle("选词提问时带上前后的内容", isOn: $settings.page)
             } header: { Text("提问") } footer: { Text("只取选中位置前后各约 2000 字，会发给负责提问的 agent，沉淀时也会发给负责起草的 agent。每次提问都能看到带了什么，也可以去掉。").font(.caption).foregroundStyle(.secondary) }
             Section("每类任务用哪个 agent") {
                 ForEach(Settings.roles, id: \.0) { role, name, hint in
