@@ -53,18 +53,60 @@ struct Page: @unchecked Sendable {
                 if wait > 0 { try? await Task.sleep(for: .milliseconds(wait)) }
                 if let s = fromWeb(selected, limit) ?? fromField(selected, limit) { return s }
             }
-            return fromWindow(selected, limit)
+            // 一个窗口里可能有好几个页面，焦点所在的那个里没有，再找整个窗口
+            for root in [web, window].compactMap({ $0 }) { if let s = fromWindow(root, selected, limit) { return s } }
+            return nil
         }.value
     }
 
     private func fromWeb(_ selected: String, _ limit: Int) -> String? {
-        guard let web, let first = Self.value(web, "AXStartTextMarker"), let last = Self.value(web, "AXEndTextMarker") else { return nil }
-        if let range = Self.value(web, "AXSelectedTextMarkerRange"), CFGetTypeID(range) == AXTextMarkerRangeGetTypeID() {
-            let r = range as! AXTextMarkerRange
-            let before = text(web, first, AXTextMarkerRangeCopyStartMarker(r)) ?? "", after = text(web, AXTextMarkerRangeCopyEndMarker(r), last) ?? ""
-            if !before.isEmpty || !after.isEmpty { return Self.join(before, selected, after, limit) }
+        guard let web, let v = Self.value(web, "AXSelectedTextMarkerRange"), CFGetTypeID(v) == AXTextMarkerRangeGetTypeID() else { return nil }
+        let range = v as! AXTextMarkerRange, from = AXTextMarkerRangeCopyStartMarker(range), to = AXTextMarkerRangeCopyEndMarker(range)
+        // 没有选中时，这里给的是光标位置，不能当成选中的地方
+        guard let picked = Self.ask(web, "AXStringForTextMarkerRange", range) as? String, !Self.bare(picked).isEmpty else { return nil }
+        let a = Self.ask(web, "AXUIElementForTextMarker", from).flatMap { scope(of: $0 as! AXUIElement) }
+        let b = Self.ask(web, "AXUIElementForTextMarker", to).flatMap { scope(of: $0 as! AXUIElement) }
+        var first = Self.value(web, "AXStartTextMarker"), last = Self.value(web, "AXEndTextMarker")
+        if let a, let b, CFEqual(a, b), let r = Self.ask(web, "AXTextMarkerRangeForUIElement", a), CFGetTypeID(r) == AXTextMarkerRangeGetTypeID(),
+           let t = Self.ask(web, "AXStringForTextMarkerRange", r) as? String, t.count >= picked.count {
+            first = AXTextMarkerRangeCopyStartMarker(r as! AXTextMarkerRange)
+            last = AXTextMarkerRangeCopyEndMarker(r as! AXTextMarkerRange)
         }
-        return text(web, first, last).flatMap { Self.search($0, selected, limit) }
+        guard let first, let last else { return nil }
+        return Self.join(text(web, first, from) ?? "", selected, text(web, to, last) ?? "", limit)
+    }
+
+    /// 选中位置所在的那一块，不含旁边的侧栏和列表。从里往外找，先碰到哪个算哪个：
+    /// 应用标明的正文区；够高的分区；够高，而且左右还有别的栏。都没有就返回 nil，用整页。
+    private func scope(of e: AXUIElement) -> AXUIElement? {
+        guard let tall = (web ?? window).flatMap(Self.frame)?.height, tall > 0 else { return nil }
+        var now = e
+        for _ in 0..<60 {
+            if let web, CFEqual(now, web) { return nil }
+            let mark = Self.value(now, kAXSubroleAttribute) as? String
+            if mark == "AXLandmarkMain" { return now }
+            guard let up = Self.value(now, kAXParentAttribute), CFGetTypeID(up) == AXUIElementGetTypeID() else { return nil }
+            let parent = up as! AXUIElement
+            if let f = Self.frame(now), f.height >= tall / 2 {
+                if mark == "AXLandmarkRegion" { return now }
+                let beside = (Self.value(parent, kAXChildrenAttribute) as? [AXUIElement] ?? []).prefix(50).contains {
+                    guard let o = Self.frame($0) else { return false }
+                    return o.height >= tall / 2 && o.width > 40 && (o.maxX <= f.minX + 2 || o.minX >= f.maxX - 2)
+                }
+                if beside { return now }
+            }
+            now = parent
+        }
+        return nil
+    }
+    private static func frame(_ e: AXUIElement) -> CGRect? {
+        var r = CGRect()
+        guard let v = value(e, "AXFrame"), CFGetTypeID(v) == AXValueGetTypeID(), AXValueGetValue(v as! AXValue, .cgRect, &r) else { return nil }
+        return r
+    }
+    private static func ask(_ e: AXUIElement, _ name: String, _ with: AnyObject) -> AnyObject? {
+        var v: AnyObject?
+        return AXUIElementCopyParameterizedAttributeValue(e, name as CFString, with, &v) == .success ? v : nil
     }
 
     private func fromField(_ selected: String, _ limit: Int) -> String? {
@@ -77,20 +119,29 @@ struct Page: @unchecked Sendable {
         return Self.search(all, selected, limit)
     }
 
-    /// 应用不说选中在哪里时，把窗口里的文字按顺序拼起来再找。窗口可能很大，限定个数和时间。
-    private func fromWindow(_ selected: String, _ limit: Int) -> String? {
-        var stack = [web ?? window].compactMap { $0 }, lines: [String] = [], n = 0
+    /// 应用不说选中在哪里时，把窗口里的文字按顺序拼起来再找，找到后只留它所在的那一块。
+    private func fromWindow(_ root: AXUIElement, _ selected: String, _ limit: Int) -> String? {
+        let all = Self.lines(in: root), key = Self.bare(selected)
+        guard !key.isEmpty else { return nil }
+        // 选中的可能是一行里的一部分，也可能跨好几行
+        let spot = all.first { Self.bare($0.1).contains(key) } ?? all.first { let t = Self.bare($0.1); return t.count > 3 && key.hasPrefix(t) }
+        let part = spot.flatMap { scope(of: $0.0) }.map { Self.lines(in: $0) } ?? all
+        return Self.search(part.map(\.1).joined(separator: "\n"), selected, limit)
+    }
+    /// 窗口可能很大，限定个数和时间。
+    private static func lines(in root: AXUIElement) -> [(AXUIElement, String)] {
+        var stack = [root], out: [(AXUIElement, String)] = [], n = 0
         let end = Date.now.addingTimeInterval(2)
         while let now = stack.popLast(), n < 5000, Date.now < end {
             n += 1
-            let role = Self.value(now, kAXRoleAttribute) as? String
+            let role = value(now, kAXRoleAttribute) as? String
             if role == kAXStaticTextRole || role == kAXTextAreaRole {
-                if let t = Self.value(now, kAXValueAttribute) as? String, !t.isEmpty { lines.append(t) }
+                if let t = value(now, kAXValueAttribute) as? String, !t.isEmpty { out.append((now, t)) }
                 continue
             }
-            stack += (Self.value(now, kAXChildrenAttribute) as? [AXUIElement] ?? []).reversed()
+            stack += (value(now, kAXChildrenAttribute) as? [AXUIElement] ?? []).reversed()
         }
-        return Self.search(lines.joined(separator: "\n"), selected, limit)
+        return out
     }
 
     /// 不计空白地找选中的文字。出现多次又隔得很远时分不清是哪一处，宁可不带。
