@@ -31,6 +31,14 @@ struct Captured: Identifiable {
         concept = (j["concept"] as? JSON).map { ($0["from"] as? String ?? "", $0["quote"] as? String ?? "") }
         contextOn = page != nil && page?["off"] as? Bool != true
     }
+    /// 一问一答算一轮
+    struct Round: Identifiable { let id: Int; let question: String; var answers: [Turn] = [] }
+    var rounds: [Round] {
+        talk.reduce(into: []) { out, t in
+            if t.mine || out.isEmpty { out.append(Round(id: out.count, question: t.mine ? t.text : "")) }
+            if !t.mine { out[out.count - 1].answers.append(t) }
+        }
+    }
     /// 刚开始问知识库，核心那边还没有记录
     static let asking = Captured(["id": "", "notes": [String](), "temp": true])!
     var owner: Side.Owner { Side.Owner(id: id, title: label) }
@@ -46,6 +54,8 @@ final class Capture: ObservableObject {
     @Published var reply = ""
     @Published var error: String?
     @Published var notice: String?
+    /// 点开来看的旧问答；最新一轮总是展开的
+    @Published var openRounds: Set<Int> = []
     /// 问知识库的输入框
     @Published var vaultQuestion = ""
     /// 正在答的是哪一条；这次给 AI 看的笔记，nil 表示还在找
@@ -188,6 +198,7 @@ final class Capture: ObservableObject {
         current = c
         (question, wish, error, notice, saved) = ("", "", nil, nil, nil)
         (hasDraft, similar, topic) = (false, [], nil)
+        openRounds = []
         dropAttach()
     }
 
@@ -195,6 +206,7 @@ final class Capture: ObservableObject {
         let text = question.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let c = current, !text.isEmpty, asked == nil else { return }
         (question, reply, error) = ("", "", nil)
+        openRounds = []
         (asked, askedID, reading) = (text, c.id, nil)
         let vault = c.notes != nil
         var p: JSON = ["text": text]

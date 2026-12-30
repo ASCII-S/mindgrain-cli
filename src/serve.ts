@@ -71,7 +71,7 @@ export const askPrompt = (c: inbox.Captured, question: string) => `${c.concept ?
 ${c.concept ? `${ALONE}\n` : ''}${c.context && !c.context.off ? '网页内容里【选中：…】标的就是用户选中的地方，按它在上下文里的意思讲；网页里无关的部分不用理会。\n' : ''}先直接回答，再讲清为什么。术语直接用，不要在后面加括号解释或附英文；用户遇到不懂的词，会自己选中它单独去问。只有某个词不说清就答不了这个问题时，才用一句话讲它。材料里没有、靠你自己的知识补充的，要说明。十五行以内。
 
 ${captured(c)}
-${c.talk.length ? `\n<之前的对话>\n${talk(c)}\n</之前的对话>\n` : ''}
+${c.talk.length ? `\n<之前的对话>\n${talk(c)}\n</之前的对话>\n${FOLLOW}。\n` : ''}
 用户：${question}`
 
 /** 从题目清单里挑笔记。清单只在新会话里给一次。 */
@@ -85,13 +85,16 @@ ${titles.map((t, i) => `${i + 1} ${t}`).join('\n')}
 
 问题：${question}`
 
-export const vaultPrompt = (question: string, found: (Found & { n: number })[], before = '') => `现在回答用户的问题。${RULE}
+/** 接着问时，前面的回答用户都看得到。 */
+const FOLLOW = '这是接着问：只回答这个新问题，前面讲过的不要重复，八行以内；真的需要展开时可以多写'
+
+export const vaultPrompt = (question: string, found: (Found & { n: number })[], before = '', follow = false) => `现在回答用户的问题。${RULE}
 
 - 先从下面的笔记里找答案。用到哪篇，就在那句话末尾标上它的编号，例如 [2]；只能标下面或之前给过的编号，没用到的不标。
 - 笔记里没有的，不要说成是笔记里写的。需要补充时另起一段，以“笔记以外的补充：”开头，不标编号，拿不准的要说明；笔记已经够了就不写这一段。
 - 笔记完全没有涉及时，第一句直接说“你的笔记里没有这方面的内容。”
 - 笔记之间互相矛盾，或写明了时间、可能已经过时，要指出来。
-- 先直接回答，再讲必要的理由，十五行以内。不用标题和表格。
+- 先直接回答，再讲必要的理由，${follow ? '不用标题和表格。' + FOLLOW : '十五行以内。不用标题和表格'}。
 ${before ? `\n<之前的对话>\n${before}\n</之前的对话>\n` : ''}
 ${found.map((f) => `<笔记 编号="${f.n}" 题目="${path.basename(f.path, '.md')}">\n${f.text}\n</笔记>`).join('\n\n') || '（没有找到相关的笔记）'}
 
@@ -483,7 +486,7 @@ export class Service {
       const fresh = this.#asking !== id
       if (fresh && this.#asking) await agent.renew()
       this.#asking = '?'
-      const blocks: Block[] = [{ type: 'text', text: fresh ? askPrompt(c, text) : text }]
+      const blocks: Block[] = [{ type: 'text', text: fresh ? askPrompt(c, text) : `${text}\n\n（${FOLLOW}）` }]
       if (fresh && c.image) blocks.push({ type: 'image', mimeType: 'image/png', data: fs.readFileSync(c.image).toString('base64') })
       const answer = await agent.prompt(blocks, (t) => emit({ event: 'delta', text: t }))
       this.#asking = id
@@ -512,7 +515,7 @@ export class Service {
       const notes = [...new Set([...(c?.notes ?? []), ...found.map((f) => f.path)])]
       emit({ event: 'notes', notes, found: found.length })
       const numbered = found.map((f) => ({ ...f, n: notes.indexOf(f.path) + 1 }))
-      const answer = (await agent.prompt(vaultPrompt(text, numbered, fresh && c ? talk(c) : ''), (t) => emit({ event: 'delta', text: t }))).trim()
+      const answer = (await agent.prompt(vaultPrompt(text, numbered, fresh && c ? talk(c) : '', !!c), (t) => emit({ event: 'delta', text: t }))).trim()
       if (!answer) throw new Error(agent.stopped ? '已停止' : 'AI 没有回答，请再试一次')
       const old = c ? inbox.get(c.id) : inbox.addAsked(text)
       const saved = inbox.save({ ...old, vault, notes, talk: [...old.talk, { from: 'user', text }, { from: 'agent', text: answer, cited: cited(answer, notes.length) }] })

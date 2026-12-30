@@ -87,16 +87,23 @@ struct CaptureView: View {
                         if c.talk.isEmpty { SideMaybe(side: side, item: c.id, openNote: openNote) { capture.open(capture.parent(c)) } }
                     }
                     if !c.text.isEmpty && c.notes == nil && c.concept == nil {
-                        Text(c.text).lineLimit(c.talk.isEmpty ? 12 : 4).foregroundStyle(.secondary).padding(.leading, 10)
+                        Text(c.text).lineLimit(c.talk.isEmpty ? 12 : c.rounds.count + (capture.askedID == c.id ? 1 : 0) > 1 ? 2 : 4).foregroundStyle(.secondary).padding(.leading, 10)
                             .overlay(alignment: .leading) { Rectangle().fill(.tertiary).frame(width: 2) }
                     }
-                    ForEach(Array(c.talk.enumerated()), id: \.offset) { _, t in
-                        turn(t.mine, t.text, c.notes, of: c)
-                        if let n = c.notes, !t.mine { sources(t.cited, n) }
+                    let rounds = c.rounds, asking = capture.asked != nil && capture.askedID == c.id
+                    ForEach(rounds) { r in
+                        let last = r.id == rounds.count - 1 && !asking
+                        if last || capture.openRounds.contains(r.id) {
+                            asked(r.question, fold: last ? nil : r.id).id(r.id)
+                            ForEach(Array(r.answers.enumerated()), id: \.offset) { _, t in
+                                answer(t.text, c.notes, of: c)
+                                if let n = c.notes { sources(t.cited, n) }
+                            }
+                        } else { folded(r) }
                     }
-                    if let a = capture.asked, capture.askedID == c.id {
-                        turn(true, a)
-                        if !capture.reply.isEmpty { turn(false, capture.reply, capture.reading, of: c) }
+                    if let a = capture.asked, asking {
+                        asked(a).id(rounds.count)
+                        if !capture.reply.isEmpty { answer(capture.reply, capture.reading, of: c) }
                         HStack {
                             ProgressView().controlSize(.small)
                             if c.notes != nil && capture.reply.isEmpty {
@@ -105,7 +112,6 @@ struct CaptureView: View {
                             Button("停止") { capture.core.stop("ask") }.buttonStyle(.link)
                         }
                     }
-                    Color.clear.frame(height: 1).id("end")
                 }
                 .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
                 .environment(\.openURL, OpenURLAction { url in
@@ -115,7 +121,10 @@ struct CaptureView: View {
                     return .handled
                 })
             }
-            .onChange(of: capture.reply) { proxy.scrollTo("end", anchor: .bottom) }
+            // 停在新问题处，从头读起，不跟着文字往下跑
+            .onChange(of: capture.asked) { _, now in if now != nil { proxy.scrollTo(c.rounds.count, anchor: .top) } }
+            .onChange(of: capture.reply.isEmpty) { _, none in if !none && capture.askedID == c.id { proxy.scrollTo(c.rounds.count, anchor: .top) } }
+            .onChange(of: c.id, initial: true) { if c.rounds.count > 1 { proxy.scrollTo(c.rounds.count - 1, anchor: .top) } }
         }
         errorLine
         page(c)
@@ -155,10 +164,31 @@ struct CaptureView: View {
         .onChange(of: c.id) { capture.showPage = false }
     }
 
-    private func turn(_ mine: Bool, _ text: String, _ notes: [String]? = nil, of c: Captured? = nil) -> some View {
+    /// 问题放在色块里，和回答分开；fold 是可以收起的旧一轮。
+    private func asked(_ text: String, fold: Int? = nil) -> some View {
+        HStack(alignment: .firstTextBaseline) {
+            Text(text).fontWeight(.medium).frame(maxWidth: .infinity, alignment: .leading)
+            if let fold { Button { capture.openRounds.remove(fold) } label: { Image(systemName: "chevron.up").font(.system(size: 9, weight: .semibold)).foregroundStyle(.secondary) }.buttonStyle(.plain).help("收起") }
+        }
+        .padding(.horizontal, 10).padding(.vertical, 6).background(.white.opacity(0.1), in: RoundedRectangle(cornerRadius: 8))
+    }
+    /// 之前的一轮收成一行。
+    private func folded(_ r: Captured.Round) -> some View {
+        Button { capture.openRounds.insert(r.id) } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold))
+                Text(r.question.replacingOccurrences(of: "\n", with: " ")).lineLimit(1)
+                Spacer(minLength: 0)
+            }
+            .font(.callout).foregroundStyle(.secondary).padding(.horizontal, 10).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).help("展开这一轮的回答")
+    }
+
+    private func answer(_ text: String, _ notes: [String]? = nil, of c: Captured) -> some View {
         // 问知识库的第一个回答写完才有记录，之前还不能记
-        let owner = mine || c?.id.isEmpty != false ? nil : c?.owner
-        return RichText(text: text, style: mine ? .strong : .normal, notes: mine ? 0 : notes?.count ?? 0,
+        let owner = c.id.isEmpty ? nil : c.owner
+        return RichText(text: text, notes: notes?.count ?? 0,
                         onMark: owner.map { o in { side.add(o, $0, $1) } }, marks: owner.map { side.of($0).map(\.term) } ?? [])
     }
 

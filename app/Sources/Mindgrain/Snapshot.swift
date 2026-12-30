@@ -22,6 +22,7 @@ enum Snapshot {
         if parts.contains("calm") { await calming() }
         if parts.isEmpty || parts.contains("map") { await mapping() }
         if parts.contains("topic") { await topics() }
+        if parts.contains("chat") { await chatting() }
         if let i = parts.firstIndex(of: "page"), parts.count > 1, let pid = Int32(parts[i + 1]) { await page(pid) }
         if parts.isEmpty || parts.contains("side") { await sideways() }
         if parts.isEmpty || parts.contains("keys") { await hotkeys() }
@@ -63,6 +64,23 @@ enum Snapshot {
             }
             await save("2c-选中")
             if board.changeCount != count { board.clearContents(); board.writeObjects(old) }
+        }
+        /// 接着问几轮：旧的收起，新的从头看。
+        func chatting() async {
+            await wait { r.stage != .loading }
+            d.nav.pinned = true
+            d.show(.capture)
+            await c.add(text: "Copy-on-write lets fork() share physical pages between parent and child until one of them writes.", image: nil, source: Source(app: "Google Chrome", title: "fork(2)", url: "https://man7.org/linux/man-pages/man2/fork.2.html"))
+            for (i, q) in ["这是什么意思？为什么要这样做", "那子进程马上 exec 呢", "写的时候具体发生什么"].enumerated() {
+                c.question = q; c.ask()
+                await wait { !c.reply.isEmpty || c.asked == nil }
+                if i == 2 { await save("c2-正在答", after: 100) }
+                for _ in 0..<2 { await wait { c.asked == nil } }
+                print("第 \(i + 1) 轮 \(c.current?.talk.last?.text.split(separator: "\n").count ?? 0) 行，\(c.current?.talk.last?.text.count ?? 0) 字，错误 \(c.error ?? "无")")
+                if i != 1 { await save("c\(i + (i == 2 ? 1 : 1))-第\(i + 1)轮") }
+            }
+            c.openRounds.insert(0)
+            await save("c4-展开旧的")
         }
         /// 从空库开始：沉淀时建议新主题，写入后看 map 和设置。
         func topics() async {
